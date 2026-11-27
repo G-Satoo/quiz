@@ -9,7 +9,8 @@
 <body>
   <div class="topo">
     <a class="marca" href="index.html">quiz<span>.</span></a>
-    <a href="index.html" style="font-size:13px">← Catálogo</a>
+    <span id="lugar-sininho"></span>
+    <a href="index.html" class="botao-voltar"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg><span>Catálogo</span></a>
   </div>
 
   <!--
@@ -44,6 +45,7 @@
 
       <label for="campo-nome">Nome</label>
       <input id="campo-nome" maxlength="80" required>
+      <p class="aviso-nome escondido" id="aviso-nome" role="alert"></p>
 
       <label for="campo-bio">Bio <span class="contador-bio" id="contador-bio"></span></label>
       <textarea id="campo-bio" maxlength="200" rows="3"
@@ -104,7 +106,11 @@
           <div class="subtitulo" id="email"></div>
           <div class="desde-perfil" id="desde"></div>
         </div>
-        <button type="button" class="discreto escondido" id="botao-editar-perfil">Editar perfil</button>
+        <div class="botoes-cabeca-perfil">
+          <!-- Só no seu perfil: o caminho para a página de notificações. -->
+          <a href="notificacoes.html" class="botao-voltar botao-ir escondido" id="link-notificacoes"><span>Notificações</span><span class="contador-perfil escondido" id="contador-notificacoes"></span></a>
+          <button type="button" class="discreto escondido" id="botao-editar-perfil">Editar perfil</button>
+        </div>
       </div>
 
       <!--
@@ -157,10 +163,16 @@
       </div>
 
       <!-- Sair mora aqui, e não no topo: é algo que se faz raramente. -->
-      <!-- Só aparece para administradores. -->
-      <p id="link-moderacao" class="escondido" style="margin-top:22px">
-        <a href="moderacao.html">Fila de moderação →</a>
-      </p>
+      <!-- Só para administradores: quantos esperam na fila, e o botão
+           que abre a fila numa janela por cima do perfil. -->
+      <section id="link-moderacao" class="cartao resumo-moderacao escondido">
+        <span class="icone-moderacao"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v5c0 4.5-3 8.3-7 10-4-1.7-7-5.5-7-10V6z"/><path d="M9 12l2 2 4-4"/></svg></span>
+        <div class="texto-moderacao">
+          <strong>Fila de moderação</strong>
+          <span id="contagem-moderacao">Carregando…</span>
+        </div>
+        <button type="button" id="abrir-moderacao">Revisar</button>
+      </section>
 
       <div class="rodape-perfil" id="rodape-perfil">
         <button class="discreto" id="sair">Sair da conta</button>
@@ -170,6 +182,7 @@
   </div>
 
 <script type="module">
+import { montarSininho } from "./sininho.js";
 // ============================================================
 // Perfil
 //
@@ -178,8 +191,14 @@
 // ============================================================
 
 import { CORES_DO_PERFIL, fundoDoPerfil, montarAvatar } from "./avatar.js";
-import { confirmarCopia } from "./confirmar.js";
+import { avisar, confirmar, confirmarCopia, dispensarRecado, recadoDaModeracao } from "./confirmar.js";
+import { vigiarNome } from "./nome-livre.js";
 import { artePorCategoria, coresDaCategoria } from "./capas.js";
+import { chipsDoQuiz, infoCard } from "./info-card.js";
+import { abrirModeracao, contarFila } from "./moderacao.js";
+
+// Notificações no topo (some sem sessão).
+montarSininho(document.getElementById("lugar-sininho"));
 
 const $ = (id) => document.getElementById(id);
 
@@ -568,11 +587,10 @@ function desenharJogado(quiz) {
 
   const meta = document.createElement("div");
   meta.className = "meta-card";
-  // Só o recorde cabe numa linha do card; quantas partidas foram
-  // fica na dica do mouse.
-  meta.textContent = `recorde ${numero(quiz.recorde)} pts`;
-  meta.title = `${quiz.partidas} partida${quiz.partidas === 1 ? "" : "s"} neste quiz`;
-
+  // O recorde, num chip com troféu; quantas partidas foram fica no
+  // texto por extenso (ao passar o mouse).
+  const partidas = `${quiz.partidas} partida${quiz.partidas === 1 ? "" : "s"}`;
+  meta.append(infoCard("recorde", `${numero(quiz.recorde)} pts`, `recorde de ${numero(quiz.recorde)} pontos (${partidas})`));
   cartao.append(capa, titulo, meta);
   return cartao;
 }
@@ -702,6 +720,7 @@ $("botao-editar-perfil").addEventListener("click", () => {
   $("campo-nome").value = perfilAtual.nome;
   $("campo-bio").value = perfilAtual.bio ?? "";
   $("campo-anonimo").checked = Boolean(perfilAtual.anonimo);
+  checagemDoNome.limpar();
   corEscolhida = perfilAtual.cor;
   contarBio();
   desenharCores();
@@ -715,6 +734,10 @@ $("botao-editar-perfil").addEventListener("click", () => {
 });
 
 $("fechar-editar").addEventListener("click", () => janelaEditar.close());
+
+// Nome de conta é único: avisa enquanto digita. O próprio nome conta
+// como livre (o servidor sabe quem pergunta).
+const checagemDoNome = vigiarNome($("campo-nome"), $("aviso-nome"));
 $("campo-bio").addEventListener("input", contarBio);
 
 $("formulario-perfil").addEventListener("submit", async (evento) => {
@@ -834,6 +857,15 @@ else try {
   perfilAtual = { nome: perfil.nome, bio: perfil.bio, cor: perfil.cor, banner: perfil.banner, foto: perfil.foto, anonimo: perfil.anonimo };
   desenharTopo(perfilAtual);
   $("botao-editar-perfil").classList.remove("escondido");
+  $("link-notificacoes").classList.remove("escondido");
+  fetch("/api/notificacoes?limite=1")
+    .then((r) => (r.ok ? r.json() : null))
+    .then((dados) => {
+      if (!dados?.nao_lidas) return;
+      $("contador-notificacoes").textContent = dados.nao_lidas;
+      $("contador-notificacoes").classList.remove("escondido");
+    })
+    .catch(() => {});
   $("botao-tirar-foto").classList.toggle("escondido", !perfil.foto);
   $("nome").textContent = perfil.nome;
   $("email").textContent = perfil.email;
@@ -846,6 +878,10 @@ else try {
   $("n-recorde").textContent = numero(perfil.recorde);
   $("n-quizzes").textContent = numero(perfil.quizzes);
   $("link-moderacao").classList.toggle("escondido", !perfil.admin);
+  if (perfil.admin) {
+    contarFila().then(pintarContagemFila).catch(() => pintarContagemFila(null));
+    $("abrir-moderacao").addEventListener("click", () => abrirModeracao({ aoMudar: pintarContagemFila }));
+  }
 
   const lista = $("meus");
   $("meus-vazio").classList.toggle("escondido", quizzes.length > 0);
@@ -898,9 +934,27 @@ function desenharMeu(quiz, { publico = false } = {}) {
   selo.className = "selo-situacao selo-no-cartao";
   selo.dataset.situacao = quiz.situacao;
   selo.textContent = ROTULOS_SITUACAO[quiz.situacao] ?? quiz.situacao;
-  if (quiz.moderacao_motivo && quiz.situacao !== "publicado") selo.title = quiz.moderacao_motivo;
   // No perfil público todos estão no catálogo: o selo não diria nada.
   if (!publico) capa.append(selo);
+
+  // Recado da moderação para o dono: um envelope no canto da capa (na
+  // capa, e não embaixo, para não desalinhar os cartões da fileira).
+  const recado = publico ? null : recadoDaModeracao(quiz);
+  if (recado) {
+    const envelope = document.createElement("button");
+    envelope.type = "button";
+    envelope.className = "envelope-recado";
+    envelope.title = "Recado da moderação";
+    envelope.setAttribute("aria-label", "Ver o recado da moderação");
+    envelope.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 7l9 6 9-6"/></svg>`;
+    envelope.addEventListener("click", async (evento) => {
+      evento.preventDefault();
+      // Abrir é ler: o envelope some e não volta (até outro recado).
+      dispensarRecado(quiz.id).then(() => envelope.remove());
+      await avisar({ titulo: `Recado da moderação — ${quiz.titulo}`, texto: recado, ok: "Fechar" });
+    });
+    capa.append(envelope);
+  }
 
   const titulo = document.createElement("h3");
   titulo.className = "titulo-card";
@@ -909,11 +963,8 @@ function desenharMeu(quiz, { publico = false } = {}) {
 
   const meta = document.createElement("div");
   meta.className = "meta-card";
-  meta.textContent =
-    `${quiz.perguntas} pergunta${quiz.perguntas === 1 ? "" : "s"}` +
-    // Quantos acessos o quiz teve interessa ao dono, não a quem visita.
-    (publico ? "" : ` · ${numero(quiz.partidas)} acessos`) +
-    (quiz.avaliacoes > 0 ? ` · ★ ${quiz.nota.toFixed(1).replace(".", ",")}` : "");
+  // Quantos acessos o quiz teve interessa ao dono, não a quem visita.
+  meta.append(...chipsDoQuiz(quiz, { acessos: !publico, formatar: numero }));
 
   const acoes = document.createElement("div");
   acoes.className = "acoes-meu";
@@ -1030,6 +1081,17 @@ async function carregarPartidas(idDeOutro = null) {
   } catch {
     // Sem histórico, o perfil continua inteiro.
   }
+}
+
+// ----- Fila de moderação (admin) -----
+
+function pintarContagemFila(quantos) {
+  const cartao = $("link-moderacao");
+  cartao.classList.toggle("com-pendencias", quantos > 0);
+  $("contagem-moderacao").textContent =
+    quantos === null ? "Não consegui contar a fila."
+    : quantos === 0 ? "Nada esperando decisão. 🎉"
+    : `${quantos} quiz${quantos === 1 ? "" : "zes"} esperando decisão`;
 }
 
 // ----- Apagar a conta -----

@@ -371,6 +371,108 @@ describe("PUT /api/quizzes/:id/perguntas", () => {
     assert.ok(desativadas.includes("Antiga 2"));
   });
 
+  it("apaga de vez a pergunta pedida, se o quiz nunca foi jogado", async () => {
+    const quiz = await criarQuiz();
+    await cliente.put(`/api/quizzes/${quiz.id}/perguntas`, {
+      perguntas: completar([pergunta("Com palavrão"), pergunta("Fica")], MIN_PERGUNTAS + 1)
+    });
+    const { dados: antes } = await cliente.get(`/api/quizzes/${quiz.id}`);
+    const ruim = antes.quiz.perguntas.find((p) => p.enunciado === "Com palavrão");
+
+    const resposta = await cliente.put(`/api/quizzes/${quiz.id}/perguntas`, {
+      perguntas: ativas(antes.quiz).filter((p) => p.id !== ruim.id),
+      apagar: [ruim.id]
+    });
+    assert.equal(resposta.status, 200);
+    assert.equal(resposta.dados.apagadas, 1);
+
+    const { dados } = await cliente.get(`/api/quizzes/${quiz.id}`);
+    assert.ok(!dados.quiz.perguntas.some((p) => p.enunciado === "Com palavrão"), "não sobra nem desativada");
+  });
+
+  it("quiz já jogado não apaga: a pergunta pedida é só desativada", async () => {
+    const quiz = await criarQuiz();
+    await cliente.put(`/api/quizzes/${quiz.id}/perguntas`, {
+      perguntas: completar([pergunta("Já jogada")], MIN_PERGUNTAS + 1)
+    });
+    await pool.query(
+      `INSERT INTO resultados (quiz_id, sala, jogador_id, apelido, pontos, posicao)
+       VALUES ($1, 'SALAX1', 'j1', 'Ana', 100, 1)`,
+      [quiz.id]
+    );
+    const { dados: antes } = await cliente.get(`/api/quizzes/${quiz.id}`);
+    const alvo = antes.quiz.perguntas.find((p) => p.enunciado === "Já jogada");
+
+    const resposta = await cliente.put(`/api/quizzes/${quiz.id}/perguntas`, {
+      perguntas: ativas(antes.quiz).filter((p) => p.id !== alvo.id),
+      apagar: [alvo.id]
+    });
+    assert.equal(resposta.dados.apagadas, 0);
+
+    const { dados } = await cliente.get(`/api/quizzes/${quiz.id}`);
+    assert.equal(dados.quiz.perguntas.find((p) => p.id === alvo.id).ativa, false);
+  });
+
+  it("quiz recusado apaga de vez mesmo já jogado, e o histórico de partidas fica", async () => {
+    const quiz = await criarQuiz("Precisa corrigir");
+    await cliente.put(`/api/quizzes/${quiz.id}/perguntas`, {
+      perguntas: completar([pergunta("Imprópria")], MIN_PERGUNTAS + 1)
+    });
+    await pool.query(
+      `INSERT INTO resultados (quiz_id, sala, jogador_id, apelido, pontos, posicao)
+       VALUES ($1, 'SALAX2', 'j1', 'Ana', 100, 1)`,
+      [quiz.id]
+    );
+    await pool.query("UPDATE quizzes SET situacao = 'recusado' WHERE id = $1", [quiz.id]);
+
+    const { dados: antes } = await cliente.get(`/api/quizzes/${quiz.id}`);
+    const alvo = antes.quiz.perguntas.find((p) => p.enunciado === "Imprópria");
+
+    const resposta = await cliente.put(`/api/quizzes/${quiz.id}/perguntas`, {
+      perguntas: ativas(antes.quiz).filter((p) => p.id !== alvo.id),
+      apagar: [alvo.id]
+    });
+    assert.equal(resposta.dados.apagadas, 1);
+
+    const { rows } = await pool.query("SELECT COUNT(*)::int AS n FROM resultados WHERE quiz_id = $1", [quiz.id]);
+    assert.equal(rows[0].n, 1);
+  });
+
+  it("em correção (recusado com histórico), só as perguntas mudam", async () => {
+    const quiz = await criarQuiz("Devolvido para correção");
+    await pool.query("UPDATE quizzes SET situacao = 'recusado', partidas = 7 WHERE id = $1", [quiz.id]);
+
+    const { dados } = await cliente.get(`/api/quizzes/${quiz.id}`);
+    assert.equal(dados.quiz.em_correcao, true);
+
+    // Título novo: não.
+    const titulo = await cliente.patch(`/api/quizzes/${quiz.id}`, { titulo: "Outro quiz qualquer" });
+    assert.equal(titulo.status, 409);
+    assert.match(titulo.dados.erro, /correção/);
+
+    // O mesmo título (o editor manda sempre): passa.
+    const igual = await cliente.patch(`/api/quizzes/${quiz.id}`, { titulo: "Devolvido para correção" });
+    assert.equal(igual.status, 200);
+
+    // As perguntas: sim.
+    const perguntas = await cliente.put(`/api/quizzes/${quiz.id}/perguntas`, {
+      perguntas: completar([pergunta("Corrigida")])
+    });
+    assert.equal(perguntas.status, 200);
+  });
+
+  it("recusado na primeira tentativa, sem histórico, edita tudo", async () => {
+    const quiz = await criarQuiz("Primeira tentativa [recusar]");
+    await cliente.post(`/api/quizzes/${quiz.id}/publicar`);
+
+    const { dados } = await cliente.get(`/api/quizzes/${quiz.id}`);
+    assert.equal(dados.quiz.situacao, "recusado");
+    assert.equal(dados.quiz.em_correcao, false);
+
+    const titulo = await cliente.patch(`/api/quizzes/${quiz.id}`, { titulo: "Título novo" });
+    assert.equal(titulo.status, 200);
+  });
+
   it("reativa uma pergunta mandando ela de volta com o id", async () => {
     const quiz = await criarQuiz();
 
@@ -921,6 +1023,168 @@ describe("perfil público: onde a pessoa mais pontuou", () => {
   });
 });
 
+describe("nome de conta único", () => {
+  it("não cria outra conta com o mesmo nome, nem trocando maiúsculas", async () => {
+    await novaConta("Beatriz");
+
+    cliente.esquecerCookie();
+    const resposta = await cliente.post("/api/usuarios", {
+      nome: "  beatriz ",
+      email: "outra@exemplo.com",
+      senha: "uma-senha-boa"
+    });
+
+    assert.equal(resposta.status, 409);
+    assert.match(resposta.dados.erro, /em uso/);
+  });
+
+  it("avisa se o nome está livre, e o próprio nome conta como livre", async () => {
+    await novaConta("Beatriz");
+
+    const { dados: meu } = await cliente.get("/api/usuarios/nome-disponivel?nome=BEATRIZ");
+    assert.equal(meu.disponivel, true);
+
+    cliente.esquecerCookie();
+    const { dados: ocupado } = await cliente.get("/api/usuarios/nome-disponivel?nome=beatriz");
+    const { dados: livre } = await cliente.get("/api/usuarios/nome-disponivel?nome=Ninguém");
+    assert.equal(ocupado.disponivel, false);
+    assert.equal(livre.disponivel, true);
+  });
+
+  it("não troca o nome para um que já tem dono", async () => {
+    await novaConta("Beatriz");
+    await novaConta("Carla");
+
+    const resposta = await cliente.patch("/api/usuarios/eu", { nome: "Beatriz" });
+    assert.equal(resposta.status, 409);
+  });
+});
+
+describe("notificações", () => {
+  it("o autor é avisado do que a moderação decidiu, e só ele vê", async () => {
+    const donoCookie = cliente.cookieAtual;
+    const quiz = await criarQuiz("Na dúvida [revisar]");
+    await cliente.post(`/api/quizzes/${quiz.id}/publicar`);
+
+    // A análise mandou para revisão: já há uma notificação.
+    let { dados } = await cliente.get("/api/notificacoes");
+    assert.equal(dados.nao_lidas, 1);
+    assert.equal(dados.notificacoes[0].tipo, "em-revisao");
+
+    // O administrador recusa com um recado.
+    await pool.query("UPDATE usuarios SET admin = TRUE WHERE email = 'dono@exemplo.com'");
+    const { dados: fila } = await cliente.get("/api/moderacao/fila");
+    await cliente.post(`/api/moderacao/${quiz.id}`, {
+      decisao: "recusar",
+      motivo: "A pergunta 3 está com o gabarito errado.",
+      versao: fila.fila[0].versao
+    });
+
+    ({ dados } = await cliente.get("/api/notificacoes"));
+    assert.equal(dados.nao_lidas, 2);
+    assert.equal(dados.notificacoes[0].tipo, "recusado");
+    assert.equal(dados.notificacoes[0].mensagem, "A pergunta 3 está com o gabarito errado.");
+    assert.equal(dados.notificacoes[0].quiz_situacao, "recusado");
+    assert.equal(dados.notificacoes[0].quiz_titulo, "Na dúvida [revisar]");
+
+    // Outra pessoa não vê nem mexe.
+    await novaConta("Bisbilhoteira");
+    const { dados: dela } = await cliente.get("/api/notificacoes");
+    assert.equal(dela.notificacoes.length, 0);
+    const mexer = await cliente.patch(`/api/notificacoes/${dados.notificacoes[0].id}`, { lida: true });
+    assert.equal(mexer.status, 404);
+
+    // O autor marca uma como lida, depois todas.
+    cliente.definirCookie(donoCookie);
+    await cliente.patch(`/api/notificacoes/${dados.notificacoes[0].id}`, { lida: true });
+    ({ dados } = await cliente.get("/api/notificacoes"));
+    assert.equal(dados.nao_lidas, 1);
+    await cliente.post("/api/notificacoes/lidas", {});
+    ({ dados } = await cliente.get("/api/notificacoes?nao_lidas=1"));
+    assert.equal(dados.nao_lidas, 0);
+    assert.equal(dados.notificacoes.length, 0);
+  });
+
+  it("o autor dispensa o recado, e um recado novo aparece de novo", async () => {
+    const quiz = await criarQuiz("Com recado [revisar]");
+    await cliente.post(`/api/quizzes/${quiz.id}/publicar`);
+
+    const dispensa = await cliente.post(`/api/quizzes/${quiz.id}/recado/dispensar`);
+    assert.equal(dispensa.status, 204);
+    let { dados } = await cliente.get(`/api/quizzes/${quiz.id}`);
+    assert.equal(dados.quiz.recado_dispensado, true);
+
+    // A moderação decide de novo, com outro motivo: o recado volta.
+    await pool.query("UPDATE usuarios SET admin = TRUE WHERE email = 'dono@exemplo.com'");
+    const { dados: fila } = await cliente.get("/api/moderacao/fila");
+    await cliente.post(`/api/moderacao/${quiz.id}`, {
+      decisao: "recusar", motivo: "Corrija a pergunta 2.", versao: fila.fila[0].versao
+    });
+    ({ dados } = await cliente.get(`/api/quizzes/${quiz.id}`));
+    assert.equal(dados.quiz.recado_dispensado, false);
+
+    // Ninguém mais dispensa o recado dos outros.
+    await novaConta("Intrometida");
+    const alheio = await cliente.post(`/api/quizzes/${quiz.id}/recado/dispensar`);
+    assert.equal(alheio.status, 404);
+  });
+
+  it("o autor contesta a recusa, o admin responde e o autor é avisado", async () => {
+    const quiz = await criarQuiz("Recusado [recusar]");
+    await cliente.post(`/api/quizzes/${quiz.id}/publicar`);
+
+    // Contestação curta demais não vale.
+    const curta = await cliente.post(`/api/quizzes/${quiz.id}/contestacao`, { mensagem: "não" });
+    assert.equal(curta.status, 400);
+
+    const contesta = await cliente.post(`/api/quizzes/${quiz.id}/contestacao`, {
+      mensagem: "A pergunta citada não tem palavrão, é o nome de uma cidade."
+    });
+    assert.equal(contesta.status, 201);
+
+    // Uma por versão.
+    const denovo = await cliente.post(`/api/quizzes/${quiz.id}/contestacao`, { mensagem: "Insisto, está certo." });
+    assert.equal(denovo.status, 409);
+
+    // Na fila, com a mensagem do autor e o motivo da recusa.
+    await pool.query("UPDATE usuarios SET admin = TRUE WHERE email = 'dono@exemplo.com'");
+    const { dados: fila } = await cliente.get("/api/moderacao/fila");
+    const item = fila.fila.find((q) => q.id === quiz.id);
+    assert.equal(item.moderacao_por, "contestacao");
+    assert.match(item.contestacao.mensagem, /nome de uma cidade/);
+    assert.ok(item.contestacao.motivo_recusa);
+
+    await cliente.post(`/api/moderacao/${quiz.id}`, {
+      decisao: "publicar", motivo: "Você tem razão, foi um engano.", versao: item.versao
+    });
+
+    const { dados } = await cliente.get("/api/notificacoes");
+    assert.deepEqual(dados.notificacoes.slice(0, 2).map((n) => n.tipo), ["contestacao-aceita", "contestacao-enviada"]);
+    assert.equal(dados.notificacoes[0].mensagem, "Você tem razão, foi um engano.");
+  });
+
+  it("ler a notificação conta como ler o recado", async () => {
+    const quiz = await criarQuiz("Lido uma vez [revisar]");
+    await cliente.post(`/api/quizzes/${quiz.id}/publicar`);
+
+    await cliente.post("/api/notificacoes/lidas", {});
+    const { dados } = await cliente.get(`/api/quizzes/${quiz.id}`);
+    assert.equal(dados.quiz.recado_dispensado, true);
+  });
+
+  it("publicar direto também avisa, e sem conta não há notificação", async () => {
+    const quiz = await criarQuiz("Tudo certo");
+    await publicar(quiz);
+
+    const { dados } = await cliente.get("/api/notificacoes");
+    assert.equal(dados.notificacoes[0].tipo, "publicado");
+
+    cliente.esquecerCookie();
+    const { status } = await cliente.get("/api/notificacoes");
+    assert.equal(status, 401);
+  });
+});
+
 describe("publicar como anônimo", () => {
   async function prepararAnonimo() {
     const quiz = await criarQuiz("Sem assinatura");
@@ -1135,6 +1399,15 @@ describe("moderação: só entra no catálogo o que foi aprovado", () => {
   });
 });
 
+/** Espera as triagens em segundo plano terminarem (com o falso, é instantâneo). */
+async function esperarTriagens() {
+  for (let i = 0; i < 50; i++) {
+    const { rows } = await pool.query("SELECT 1 FROM denuncias WHERE triagem = 'pendente'");
+    if (rows.length === 0) return;
+    await new Promise((resolver) => setTimeout(resolver, 20));
+  }
+}
+
 describe("denúncias", () => {
   it("exige conta", async () => {
     const quiz = await criarQuiz();
@@ -1196,6 +1469,93 @@ describe("denúncias", () => {
 
     const { dados } = await cliente.get("/api/quizzes");
     assert.equal(dados.quizzes.length, 0);
+  });
+
+  it("a IA arquiva denúncia que não aponta violação: não entra na fila nem tira do ar", async () => {
+    const quiz = await criarQuiz();
+    await publicar(quiz);
+    const donoCookie = cliente.cookieAtual;
+
+    // Mesmo com três pessoas: "é pegadinha" não derruba quiz.
+    for (let i = 1; i <= LIMITE_DENUNCIAS; i++) {
+      await novaConta(`Chateada${i}`);
+      const resposta = await cliente.post(`/api/quizzes/${quiz.id}/denuncias`, {
+        motivo: "outro",
+        detalhe: "a pergunta 3 é pegadinha [arquivar]"
+      });
+      assert.equal(resposta.status, 201);
+      assert.equal(resposta.dados.denuncia.arquivada, true);
+      assert.ok(resposta.dados.denuncia.motivo);
+    }
+
+    const { dados } = await cliente.get("/api/quizzes");
+    assert.equal(dados.quizzes.length, 1);
+
+    cliente.definirCookie(donoCookie);
+    await pool.query("UPDATE usuarios SET admin = TRUE WHERE email = 'dono@exemplo.com'");
+    const { dados: fila } = await cliente.get("/api/moderacao/fila");
+    assert.equal(fila.fila.length, 0);
+
+    // Fica o registro, já resolvido.
+    await esperarTriagens();
+    const { rows } = await pool.query("SELECT triagem, resolvida_em FROM denuncias WHERE quiz_id = $1", [quiz.id]);
+    assert.equal(rows.length, LIMITE_DENUNCIAS);
+    assert.ok(rows.every((r) => r.triagem === "arquivada" && r.resolvida_em));
+  });
+
+  it("quiz tirado do ar volta sozinho se as denúncias forem arquivadas depois", async () => {
+    // Denúncias que a IA não conseguiu ler na hora contam (sem-ia), e
+    // três tiram o quiz do ar. Lidas depois e arquivadas, ele volta.
+    const quiz = await criarQuiz();
+    await publicar(quiz);
+
+    const ids = [];
+    for (let i = 1; i <= LIMITE_DENUNCIAS; i++) {
+      await novaConta(`Depois${i}`);
+      const { rows } = await pool.query(
+        `INSERT INTO denuncias (quiz_id, usuario_id, motivo, detalhe, triagem)
+         SELECT $1, id, 'outro', 'resposta errada [arquivar]', 'sem-ia' FROM usuarios WHERE email = $2
+         RETURNING id`,
+        [quiz.id, `depois${i}@exemplo.com`]
+      );
+      ids.push(rows[0].id);
+    }
+    await pool.query(
+      "UPDATE quizzes SET situacao = 'revisao', moderacao_por = 'denuncias' WHERE id = $1",
+      [quiz.id]
+    );
+
+    const { triarEmSegundoPlano } = await import("../../src/servicos/moderacao.js");
+    for (const id of ids) await triarEmSegundoPlano(id);
+
+    const { rows } = await pool.query("SELECT situacao FROM quizzes WHERE id = $1", [quiz.id]);
+    assert.equal(rows[0].situacao, "publicado");
+  });
+
+  it("denúncia que procede entra na fila com a nota da IA e a pergunta apontada", async () => {
+    const quiz = await criarQuiz();
+    await publicar(quiz);
+    const donoCookie = cliente.cookieAtual;
+
+    await novaConta("Atenta");
+    const resposta = await cliente.post(`/api/quizzes/${quiz.id}/denuncias`, {
+      motivo: "ofensivo",
+      detalhe: "a primeira pergunta xinga"
+    });
+    assert.equal(resposta.dados.denuncia.arquivada, false);
+
+    cliente.definirCookie(donoCookie);
+    await pool.query("UPDATE usuarios SET admin = TRUE WHERE email = 'dono@exemplo.com'");
+    const { dados } = await cliente.get("/api/moderacao/fila");
+
+    const item = dados.fila[0];
+    assert.equal(item.denuncias[0].triagem, "procede");
+    assert.ok(item.denuncias[0].triagem_motivo);
+    assert.ok(item.sugestao);
+    // O recado ao autor já vem escrito, para o administrador só enviar.
+    assert.ok(item.recado);
+    // O falso aponta a pergunta 1.
+    assert.equal(item.perguntas.filter((p) => p.suspeita).length, 1);
   });
 
   it("rascunho não pode ser denunciado (para os outros, ele não existe)", async () => {
@@ -1273,6 +1633,72 @@ describe("fila do administrador", () => {
     });
 
     assert.equal(resposta.status, 400);
+  });
+
+  it("a análise que manda revisar deixa sugestão e aponta a pergunta", async () => {
+    const { dados: criado } = await cliente.post("/api/quizzes", {
+      titulo: "Gabarito duvidoso",
+      perguntas: completar([pergunta("Esta aqui [revisar]")])
+    });
+    await cliente.post(`/api/quizzes/${criado.quiz.id}/publicar`);
+    await virarAdmin();
+
+    const { dados } = await cliente.get("/api/moderacao/fila");
+    const item = dados.fila[0];
+
+    assert.ok(item.sugestao);
+    assert.ok(item.recado);
+    const apontadas = item.perguntas.filter((p) => p.suspeita);
+    assert.deepEqual(apontadas.map((p) => p.enunciado), ["Esta aqui [revisar]"]);
+  });
+
+  it("o administrador remove uma pergunta e publica o resto", async () => {
+    const { dados: criado } = await cliente.post("/api/quizzes", {
+      titulo: "Uma pergunta ruim",
+      perguntas: completar([pergunta("Ofensiva [revisar]")], MIN_PERGUNTAS + 1)
+    });
+    const id = criado.quiz.id;
+    await cliente.post(`/api/quizzes/${id}/publicar`);
+    await virarAdmin();
+
+    const { dados } = await cliente.get("/api/moderacao/fila");
+    const item = dados.fila[0];
+    const ruim = item.perguntas.find((p) => p.suspeita);
+
+    const remocao = await cliente.delete(`/api/moderacao/${id}/perguntas/${ruim.id}`, { versao: item.versao });
+    assert.equal(remocao.status, 200);
+    assert.equal(remocao.dados.quiz.ativas, MIN_PERGUNTAS);
+    assert.equal(remocao.dados.quiz.versao, item.versao + 1);
+
+    // A versão antiga já não vale: quem decide é quem viu a nova.
+    const velha = await cliente.post(`/api/moderacao/${id}`, { decisao: "publicar", versao: item.versao });
+    assert.equal(velha.status, 409);
+
+    const decisao = await cliente.post(`/api/moderacao/${id}`, { decisao: "publicar", versao: remocao.dados.quiz.versao });
+    assert.equal(decisao.status, 200);
+
+    const { dados: publicado } = await cliente.get(`/api/quizzes/${id}`);
+    assert.ok(!publicado.quiz.perguntas.some((p) => p.enunciado.includes("Ofensiva")));
+  });
+
+  it("publicar abaixo do mínimo de perguntas é recusado", async () => {
+    const quiz = await criarQuiz("Na dúvida [revisar]");
+    await cliente.post(`/api/quizzes/${quiz.id}/publicar`);
+    await virarAdmin();
+
+    const { dados } = await cliente.get("/api/moderacao/fila");
+    const item = dados.fila[0];
+    const { dados: removida } = await cliente.delete(
+      `/api/moderacao/${quiz.id}/perguntas/${item.perguntas[0].id}`,
+      { versao: item.versao }
+    );
+
+    const decisao = await cliente.post(`/api/moderacao/${quiz.id}`, {
+      decisao: "publicar",
+      versao: removida.quiz.versao
+    });
+    assert.equal(decisao.status, 409);
+    assert.match(decisao.dados.erro, /mínimo/);
   });
 
   it("decisão sobre uma versão que o autor já mudou é recusada", async () => {

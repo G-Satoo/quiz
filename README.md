@@ -5,7 +5,7 @@ entram pelo celular com um código, e as perguntas aparecem para
 todo mundo ao mesmo tempo — com cronômetro e placar atualizando em
 tempo real.
 
-`Node 22` · `PostgreSQL 16` · `Redis 7` · `WebSocket` · `Docker Compose` · `Playwright` · `233 testes`
+`Node 22` · `PostgreSQL 16` · `Redis 7` · `WebSocket` · `Docker Compose` · `Playwright` · `258 testes`
 
 ![testes](https://github.com/G-Satoo/quiz/actions/workflows/testes.yml/badge.svg)
 
@@ -25,18 +25,28 @@ tempo real.
   celular com o código ou apontando a câmera para o QR. Cronômetro
   do servidor, placar a cada pergunta, bônus por acertos seguidos e
   pódio no fim.
-- **Criar quizzes**, à mão ou com IA (Gemini ou qualquer provedor
-  compatível com a API da OpenAI). O tema do quiz é fixo, e gerar
+- **Criar quizzes**, à mão ou com IA (Claude, Gemini ou qualquer
+  provedor compatível com a API da OpenAI). O tema do quiz é fixo, e gerar
   de novo traz perguntas novas, sem repetir as que já existem.
 - **Catálogo público moderado.** Um quiz só entra no catálogo
   depois que a IA lê perguntas e capa; ela também define a
-  categoria. Quem joga pode denunciar, e um administrador decide.
+  categoria. Quem joga pode denunciar: a IA faz a triagem (arquiva o
+  que não procede, aponta a pergunta suspeita) e três denúncias
+  tiram o quiz do ar até um administrador decidir. A fila de
+  moderação traz a sugestão da IA e um recado pronto para o autor.
+- **Notificações.** O autor fica sabendo, pelo sininho, quando o quiz
+  é publicado, recusado, tirado do ar ou devolvido, e pode corrigir
+  e mandar de novo ou contestar a decisão. Um quiz devolvido para
+  correção só deixa mudar as perguntas: título, descrição e capa
+  ficam como estão.
 - **Montar a partida por tempo**: 30 minutos, 1 hora, 2 horas, ou
   ajustando quantas perguntas e quantos segundos cada uma.
 - **Ranking** do dia, da semana e de todos os tempos, só entre quem
   joga com conta — com travas contra inflar pontos.
-- **Perfil** com foto, imagem de fundo, bio, cor e o histórico das
-  partidas; recuperar senha e apagar a conta.
+- **Perfil** com foto, imagem de fundo, bio, cor, recordes e o
+  histórico das partidas; publicar como anônimo, recuperar senha e
+  apagar a conta. O nome da conta é único e é com ele que se entra
+  nas salas.
 
 ## O que é
 
@@ -62,18 +72,77 @@ cp .env.example .env
 npm install
 npm run migrar                # cria as tabelas
 npm run semear                # a conta de demonstração e um quiz
-npm run semear:catalogo       # 30 quizzes, jogadores e partidas (opcional)
+npm run semear:catalogo       # 30 quizzes, jogadores, partidas e uma fila de moderação (opcional)
 npm run dev                   # site em http://localhost:3003
 ```
 
 A conta de demonstração é **demo@quiz.dev** / **demo12345**. Para
 ela moderar denúncias: `npm run admin -- demo@quiz.dev`.
 
-**A IA é opcional.** Com `IA_PROVEDOR=falso` (o padrão do
-`.env.example`) tudo funciona sem chave: a geração devolve perguntas
-de exemplo e a moderação aprova. Para usar de verdade, ponha
-`IA_PROVEDOR=gemini` e a sua chave em `IA_CHAVE`, no `.env` — que
-fica fora do git.
+O `semear:catalogo` também cria jogadores (`jogador1@quiz.dev` a
+`jogador30@quiz.dev`, com a mesma senha) e deixa a fila de moderação
+com um exemplo de cada caso: um quiz que a IA mandou para revisão
+(da Lara, `jogador15`), um tirado do ar por três denúncias (do
+Bruno, `jogador20`) e um no ar com uma denúncia que procede. Entrar
+com esses autores mostra as notificações do outro lado.
+
+### Configurar uma IA (opcional)
+
+O projeto roda sem IA nenhuma. Com `IA_PROVEDOR=falso`, o padrão do
+`.env.example`, tudo funciona sem chave: "Gerar com IA" devolve
+perguntas de exemplo e a moderação aprova qualquer quiz. É assim que
+os testes automáticos rodam.
+
+Para ver a IA de verdade (gerar perguntas, conferir respostas,
+moderar o que é publicado e fazer a triagem das denúncias), use a
+**sua** conta em um destes provedores. A chave vai só no `api/.env`,
+que está no `.gitignore` e nunca vai para o repositório. O
+`api/.env.example` é só o modelo, sem chave nenhuma.
+
+| `IA_PROVEDOR` | O que é | Precisa de |
+|---|---|---|
+| `falso` | Sem IA (padrão) | nada |
+| `gemini` | Google Gemini | chave grátis em [aistudio.google.com/apikey](https://aistudio.google.com/apikey), com cota diária |
+| `claude` | Claude, da Anthropic | chave em [console.anthropic.com](https://console.anthropic.com), paga por uso |
+| `openai-compativel` | Qualquer serviço no formato da OpenAI: Groq, OpenRouter, Ollama... | o endereço do serviço e, se ele pedir, uma chave |
+
+Exemplos de `api/.env`. Escolha um e reinicie o servidor
+(`npm run dev`):
+
+```bash
+# Gemini
+IA_PROVEDOR=gemini
+IA_CHAVE=sua-chave-do-gemini
+IA_MODELO=gemini-3.6-flash
+```
+
+```bash
+# Claude (sem IA_MODELO, usa claude-opus-5-5)
+IA_PROVEDOR=claude
+IA_CHAVE=sua-chave-da-anthropic
+```
+
+```bash
+# Groq (tem camada grátis; o modelo é um da lista deles)
+IA_PROVEDOR=openai-compativel
+IA_URL_BASE=https://api.groq.com/openai/v1
+IA_CHAVE=sua-chave-do-groq
+IA_MODELO=nome-de-um-modelo-do-groq
+```
+
+```bash
+# Ollama: a IA roda no seu computador, sem conta, sem chave e sem cota
+# (instale em ollama.com e baixe um modelo: ollama pull llama3.2)
+IA_PROVEDOR=openai-compativel
+IA_URL_BASE=http://localhost:11434/v1
+IA_MODELO=llama3.2
+```
+
+O que muda com cada um é a qualidade e a velocidade: modelos
+pequenos (Ollama num PC comum, por exemplo) erram mais na moderação
+e na conferência das respostas. Se a cota acabar ou a IA estiver fora
+do ar, o site avisa e não publica nada sem análise; as denúncias
+continuam entrando, sem a triagem.
 
 **Recuperar senha** não envia e-mail (não há provedor configurado):
 o link aparece no log do servidor.
@@ -294,7 +363,8 @@ etapa de build:
 | `/editor.html` | criar e editar o quiz e gerar perguntas com IA |
 | `/jogar.html` | quem joga: código, apelido e as respostas |
 | `/perfil.html` | o seu perfil (ou o público, com `?id=`) |
-| `/moderacao.html` | a fila do administrador |
+| `/moderacao.html` | link antigo: abre a fila do administrador, que agora é uma janela no catálogo e no perfil |
+| `/notificacoes.html` | o histórico do que a moderação decidiu sobre os seus quizzes (o sininho do topo mostra as novas) |
 | `/redefinir.html` | esqueci a senha |
 
 ## WebSocket

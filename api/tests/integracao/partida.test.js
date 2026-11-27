@@ -675,6 +675,76 @@ async function entrarComConta(codigo, cookie, apelido) {
   return conexao;
 }
 
+describe("entrar com conta", () => {
+  it("quem apresenta não entra na própria sala como jogador", async () => {
+    const { codigo, cookie } = await prepararPartida();
+
+    const eu = await abrir({ cookie });
+    eu.enviar({ tipo: "entrar", codigo, apelido: "Eu mesmo" });
+
+    const erro = await eu.esperar("erro");
+    assert.equal(erro.codigo, "apresentador-na-sala");
+
+    const { dados } = await cliente.get(`/api/salas/${codigo}`);
+    assert.equal(dados.sala.voce_apresenta, true);
+  });
+
+  it("logado, entra com o nome da conta, não com o apelido mandado", async () => {
+    const hostCookie = cliente.cookieAtual;
+    await cliente.post("/api/usuarios", { nome: "Beatriz", email: "bia@exemplo.com", senha: "uma-senha-boa" });
+    const biaCookie = cliente.cookieAtual;
+    cliente.definirCookie(hostCookie);
+
+    const { codigo } = await prepararPartida();
+    const bia = await abrir({ cookie: biaCookie });
+    bia.enviar({ tipo: "entrar", codigo, apelido: "qualquer coisa" });
+
+    const bemVindo = await bia.esperar("bem-vindo");
+    assert.equal(bemVindo.voce.apelido, "Beatriz");
+    assert.equal(bemVindo.voce.comConta, true);
+  });
+
+  it("nome da conta já usado na sala: a conta ganha um número, ninguém é recusado", async () => {
+    const hostCookie = cliente.cookieAtual;
+    await cliente.post("/api/usuarios", { nome: "Beatriz", email: "bia@exemplo.com", senha: "uma-senha-boa" });
+    const biaCookie = cliente.cookieAtual;
+    cliente.definirCookie(hostCookie);
+
+    const { codigo } = await prepararPartida();
+
+    // Alguém sem conta chega antes e escolhe o mesmo nome.
+    await entrarJogador(codigo, "beatriz");
+
+    const bia = await abrir({ cookie: biaCookie });
+    bia.enviar({ tipo: "entrar", codigo, apelido: "x" });
+    assert.equal((await bia.esperar("bem-vindo")).voce.apelido, "Beatriz 2");
+
+    // E a primeira, abrindo de novo, volta como "Beatriz 2".
+    const deNovo = await abrir({ cookie: biaCookie });
+    deNovo.enviar({ tipo: "entrar", codigo, apelido: "x" });
+    const volta = await deNovo.esperar("bem-vindo");
+    assert.equal(volta.voce.apelido, "Beatriz 2");
+    assert.equal(volta.voce.retomou, true);
+  });
+
+  it("a mesma conta abrindo de novo volta ao mesmo lugar", async () => {
+    const hostCookie = cliente.cookieAtual;
+    await cliente.post("/api/usuarios", { nome: "Beatriz", email: "bia@exemplo.com", senha: "uma-senha-boa" });
+    const biaCookie = cliente.cookieAtual;
+    cliente.definirCookie(hostCookie);
+
+    const { codigo } = await prepararPartida();
+    await entrarComConta(codigo, biaCookie, "x");
+
+    const outra = await abrir({ cookie: biaCookie });
+    outra.enviar({ tipo: "entrar", codigo, apelido: "y" });
+    const bemVindo = await outra.esperar("bem-vindo");
+
+    assert.equal(bemVindo.voce.retomou, true);
+    assert.equal(bemVindo.voce.apelido, "Beatriz");
+  });
+});
+
 describe("ranking: travas contra inflar pontos", () => {
   it("repetir o mesmo quiz no dia só vale a primeira partida", async () => {
     const hostCookie = cliente.cookieAtual;
@@ -707,10 +777,15 @@ describe("ranking: travas contra inflar pontos", () => {
   });
 
   it("o autor não pontua no próprio quiz", async () => {
-    const { codigo, host, cookie } = await prepararPartida();
+    const donoCookie = cliente.cookieAtual;
+    await prepararPartida();
+    const { rows } = await pool.query("SELECT id FROM quizzes ORDER BY id DESC LIMIT 1");
 
-    // O dono entra como jogador na própria sala, por outra conexão.
-    await jogarAteOFim(host, [await entrarComConta(codigo, cookie, "Eu mesmo")]);
+    // Outra pessoa apresenta o quiz dele, e o dono entra para jogar.
+    await cliente.post("/api/usuarios", { nome: "Carla", email: "carla@exemplo.com", senha: "uma-senha-boa" });
+    const { codigo, host } = await abrirSalaDe(rows[0].id);
+
+    await jogarAteOFim(host, [await entrarComConta(codigo, donoCookie, "Eu mesmo")]);
 
     cliente.esquecerCookie();
     const { dados } = await cliente.get("/api/ranking/hoje");

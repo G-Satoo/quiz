@@ -19,7 +19,8 @@
 // ============================================================
 
 import { pool } from "../../db/pool.js";
-import { moderarQuiz } from "./ia.js";
+import { moderarQuiz, triarDenuncia, ErroIA } from "./ia.js";
+import { notificar } from "./notificacoes.js";
 
 /**
  * Quantas pessoas diferentes precisam denunciar para o quiz sair
@@ -54,6 +55,7 @@ export async function carregarParaModeracao(id) {
               WHERE p.quiz_id = q.id AND p.ativa)::int AS ativas,
             COALESCE((
               SELECT json_agg(json_build_object(
+                       'id', p.id,
                        'enunciado', p.enunciado,
                        'ativa', p.ativa,
                        'alternativas', (
@@ -111,12 +113,27 @@ export async function analisarComIA(quiz) {
             moderacao_em = now(),
             -- A categoria e as etiquetas são as que a IA viu no conteúdo.
             categoria = $5,
-            etiquetas = $6
+            etiquetas = $6,
+            -- Para o administrador, se for para a fila: o que a IA
+            -- faria e quais perguntas apontou.
+            sugestao_ia = $7,
+            perguntas_suspeitas = $8,
+            recado_ia = $9
       WHERE id = $3 AND versao = $4`,
-    [situacao, veredito.motivo, quiz.id, quiz.versao, veredito.assunto, veredito.etiquetas]
+    [situacao, veredito.motivo, quiz.id, quiz.versao, veredito.assunto, veredito.etiquetas,
+     veredito.sugestao, veredito.perguntas, veredito.recado]
   );
 
   if (rowCount === 0) return { mudou: true };
+
+  // O autor fica sabendo, também depois (a tela de publicar mostra na
+  // hora, mas o histórico fica nas notificações).
+  await notificar(pool, {
+    quizId: quiz.id,
+    tipo: { publicado: "publicado", recusado: "recusado", revisao: "em-revisao" }[situacao],
+    mensagem: situacao === "publicado" ? null : veredito.motivo
+  });
+
   return { situacao, motivo: veredito.motivo, categoria: veredito.categoria };
 }
 
@@ -152,40 +169,133 @@ export async function marcarEditado(cliente, id) {
 }
 
 /**
- * Registra a denúncia e, se for a terceira pessoa diferente, tira
- * o quiz do ar até um administrador olhar.
+ * A IA lê a denúncia junto com o quiz (migração 025). Devolve a
+ * triagem, ou null se a IA não respondeu — e aí a denúncia vai para
+ * a fila como antes: falha da IA nunca some com uma denúncia.
+ */
+export async function triar(quizId, { motivo, detalhe }) {
+  const quiz = await carregarParaModeracao(quizId);
+  if (!quiz) return null;
+
+  try {
+    return await triarDenuncia(quiz, { motivo, detalhe });
+  } catch (erro) {
+    if (!(erro instanceof ErroIA)) throw erro;
+    console.log(`Triagem da denúncia sem IA (${erro.codigo}): vai para a fila.`);
+    return null;
+  }
+}
+
+/**
+ * Grava a denúncia na hora, como "pendente" (migração 027). A IA lê
+ * depois, em triarEmSegundoPlano.
  *
  * Devolve { registrada: false } se esta pessoa já tinha uma
- * denúncia aberta neste quiz.
+ * denúncia aberta neste quiz; senão { registrada: true, id }.
  */
 export async function registrarDenuncia({ quizId, usuarioId, motivo, detalhe }) {
+  const { rows } = await pool.query(
+    `INSERT INTO denuncias (quiz_id, usuario_id, motivo, detalhe, triagem)
+     VALUES ($1, $2, $3, $4, 'pendente')
+     ON CONFLICT (quiz_id, usuario_id) WHERE resolvida_em IS NULL DO NOTHING
+     RETURNING id`,
+    [quizId, usuarioId, motivo, detalhe]
+  );
+
+  return rows.length === 0 ? { registrada: false } : { registrada: true, id: rows[0].id };
+}
+
+/**
+ * A IA lê a denúncia e o resultado é gravado.
+ *
+ * Roda DEPOIS de a denúncia já estar gravada, sem segurar ninguém:
+ * a rota espera uns segundos e, se a IA demorar, responde e deixa
+ * isto terminando sozinho. Nunca lança — erro aqui só é registrado
+ * (a denúncia fica "sem-ia" e vale como antes da triagem).
+ *
+ * Devolve a triagem gravada: { veredito, motivo, ... }.
+ */
+export async function triarEmSegundoPlano(denunciaId) {
+  try {
+    const { rows } = await pool.query(
+      "SELECT quiz_id, motivo, detalhe FROM denuncias WHERE id = $1",
+      [denunciaId]
+    );
+    if (rows.length === 0) return null;
+    const { quiz_id: quizId, motivo, detalhe } = rows[0];
+
+    const triagem = (await triar(quizId, { motivo, detalhe })) ?? { veredito: "sem-ia" };
+    const arquivada = triagem.veredito === "arquivada";
+
+    await pool.query(
+      `UPDATE denuncias
+          SET triagem = $2, triagem_motivo = $3, sugestao = $4, perguntas_suspeitas = $5,
+              recado = $6, resolvida_em = CASE WHEN $7::bool THEN now() ELSE resolvida_em END
+        WHERE id = $1`,
+      [denunciaId, triagem.veredito, triagem.motivo ?? null, triagem.sugestao ?? null,
+       triagem.perguntas ?? [], triagem.recado ?? null, arquivada]
+    );
+
+    if (arquivada) await devolverSeNaoHaMaisMotivo(quizId);
+    else await tirarDoArSeForPreciso(quizId);
+    return triagem;
+  } catch (erro) {
+    console.error(`Triagem da denúncia ${denunciaId} falhou:`, erro.message);
+    return null;
+  }
+}
+
+/**
+ * O contrário de tirarDoArSeForPreciso: o quiz saiu do ar por
+ * denúncias (contando as que a IA ainda não tinha lido) e, lidas,
+ * elas foram arquivadas. Sem mais três que contam, ele volta ao
+ * catálogo sozinho — não fica parado na fila sem motivo.
+ *
+ * Só desfaz o que as DENÚNCIAS fizeram: quiz que um administrador ou
+ * a análise de publicação deixou em revisão continua lá.
+ */
+async function devolverSeNaoHaMaisMotivo(quizId) {
+  const { rowCount } = await pool.query(
+    `UPDATE quizzes
+        SET situacao = 'publicado',
+            moderacao_motivo = 'As denúncias foram analisadas e arquivadas.',
+            moderacao_em = now()
+      WHERE id = $1 AND situacao = 'revisao' AND moderacao_por = 'denuncias'
+        AND (SELECT COUNT(DISTINCT usuario_id) FROM denuncias
+              WHERE quiz_id = $1 AND resolvida_em IS NULL
+                AND triagem IN ('procede', 'duvida', 'sem-ia')) < $2`,
+    [quizId, LIMITE_DENUNCIAS]
+  );
+
+  if (rowCount > 0) {
+    await notificar(pool, { quizId, tipo: "devolvido", mensagem: "As denúncias foram analisadas e arquivadas." });
+  }
+}
+
+/**
+ * Com três pessoas diferentes numa denúncia que conta, o quiz sai do
+ * ar até um administrador olhar. Conta a que a IA leu e não arquivou
+ * (procede, duvida) e a que ela não conseguiu ler (sem-ia); a
+ * pendente ainda não.
+ */
+async function tirarDoArSeForPreciso(quizId) {
   const cliente = await pool.connect();
 
   try {
     await cliente.query("BEGIN");
 
-    const { rowCount } = await cliente.query(
-      `INSERT INTO denuncias (quiz_id, usuario_id, motivo, detalhe)
-       VALUES ($1, $2, $3, $4)
-       ON CONFLICT (quiz_id, usuario_id) WHERE resolvida_em IS NULL DO NOTHING`,
-      [quizId, usuarioId, motivo, detalhe]
-    );
-
-    if (rowCount === 0) {
-      await cliente.query("ROLLBACK");
-      return { registrada: false };
-    }
-
     const { rows } = await cliente.query(
       `SELECT COUNT(DISTINCT usuario_id)::int AS pessoas
-         FROM denuncias WHERE quiz_id = $1 AND resolvida_em IS NULL`,
+         FROM denuncias
+        WHERE quiz_id = $1 AND resolvida_em IS NULL
+          AND triagem IN ('procede', 'duvida', 'sem-ia')`,
       [quizId]
     );
 
     const pessoas = rows[0].pessoas;
 
     if (pessoas >= LIMITE_DENUNCIAS) {
-      await cliente.query(
+      const { rowCount } = await cliente.query(
         `UPDATE quizzes
             SET situacao = 'revisao',
                 moderacao_motivo = $2,
@@ -194,10 +304,17 @@ export async function registrarDenuncia({ quizId, usuarioId, motivo, detalhe }) 
           WHERE id = $1 AND situacao = 'publicado'`,
         [quizId, `Denunciado por ${pessoas} pessoas. Fora do catálogo até um administrador revisar.`]
       );
+
+      if (rowCount > 0) {
+        await notificar(cliente, {
+          quizId,
+          tipo: "tirado-do-ar",
+          mensagem: "Algumas pessoas denunciaram este quiz. Ele volta ao catálogo se um moderador concordar que está tudo certo."
+        });
+      }
     }
 
     await cliente.query("COMMIT");
-    return { registrada: true };
   } catch (erro) {
     await cliente.query("ROLLBACK");
     throw erro;

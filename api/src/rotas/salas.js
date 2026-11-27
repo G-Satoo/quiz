@@ -14,7 +14,7 @@
 import { Router } from "express";
 
 import { pool } from "../../db/pool.js";
-import { exigirLogin } from "../middlewares/autenticacao.js";
+import { exigirLogin, loginOpcional } from "../middlewares/autenticacao.js";
 import { limitar } from "../middlewares/limite.js";
 import { gerarCodigo, normalizarCodigo } from "../util/codigo.js";
 import { lerInteiro, MIN_PERGUNTAS, MIN_SEGUNDOS, MAX_SEGUNDOS } from "../util/validacao.js";
@@ -29,9 +29,14 @@ const router = Router();
  * "sala encontrada, digite seu apelido" antes de abrir o
  * WebSocket. Devolve o mínimo — o título, para a pessoa confirmar
  * que entrou no lugar certo.
+ *
+ * `voce_apresenta` avisa a tela de entrada, antes de abrir o
+ * WebSocket, que quem pergunta é o próprio apresentador — que não
+ * pode entrar como jogador (o WebSocket recusa do mesmo jeito).
  */
 router.get(
   "/:codigo",
+  loginOpcional,
   // Sem limite, isto vira um jeito confortável de varrer códigos
   // até achar salas abertas.
   limitar({ nome: "consulta-sala", max: 30, janela: 60 }),
@@ -48,7 +53,8 @@ router.get(
           codigo: sala.codigo,
           titulo: sala.titulo,
           fase: sala.fase,
-          jogadores: (await salas.listarJogadores(codigo)).length
+          jogadores: (await salas.listarJogadores(codigo)).length,
+          voce_apresenta: Boolean(req.usuarioId) && req.usuarioId === sala.apresentadorId
         }
       });
     } catch (erro) {

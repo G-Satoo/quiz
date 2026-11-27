@@ -31,14 +31,14 @@ import express, { Router } from "express";
 import { pool } from "../../db/pool.js";
 import { exigirLogin, loginOpcional } from "../middlewares/autenticacao.js";
 import { limitar } from "../middlewares/limite.js";
+import { notificar } from "../servicos/notificacoes.js";
 import { ErroIA } from "../servicos/ia.js";
 import { LIMITE_CAPA_BYTES, tipoPelosBytes } from "../servicos/capa.js";
 import {
   analisarComIA,
   carregarParaModeracao,
   marcarEditado,
-  registrarDenuncia
-} from "../servicos/moderacao.js";
+  registrarDenuncia, triarEmSegundoPlano } from "../servicos/moderacao.js";
 import {
   lerInteiro,
   validarTitulo,
@@ -78,6 +78,32 @@ async function responderNaoEditavel(res, id, usuarioId) {
 
   if (rows[0]?.situacao === "publicado") return res.status(409).json({ erro: MENSAGEM_PUBLICADO });
   return res.status(404).json({ erro: "Quiz não encontrado" });
+}
+
+// ------------------------------------------------------------
+// Modo correção
+//
+// Um quiz recusado que JÁ TEM HISTÓRIA (foi aberto em sala ou
+// jogado — por exemplo, um quiz do catálogo devolvido pela moderação
+// para correção) só pode ter as PERGUNTAS corrigidas. Título,
+// descrição, categoria e capa ficam como estão: senão, com os
+// acessos, notas e ranking de um quiz, o autor poderia transformá-lo
+// em outro completamente diferente.
+//
+// Recusado na primeira tentativa, sem história, é praticamente um
+// rascunho: aí tudo se edita.
+// ------------------------------------------------------------
+
+const MENSAGEM_CORRECAO =
+  "Este quiz está em correção: só as perguntas podem mudar. Título, descrição, categoria e capa ficam como estão.";
+
+/** O SQL de "está em correção", para o quiz `q`. */
+const SQL_EM_CORRECAO = `(q.situacao = 'recusado'
+  AND (q.partidas > 0 OR EXISTS (SELECT 1 FROM resultados r WHERE r.quiz_id = q.id)))`;
+
+async function estaEmCorrecao(banco, id) {
+  const { rows } = await banco.query(`SELECT ${SQL_EM_CORRECAO} AS sim FROM quizzes q WHERE q.id = $1`, [id]);
+  return rows[0]?.sim === true;
 }
 
 /** Lê o :id da URL. Devolve null se não for um inteiro válido. */
@@ -146,7 +172,11 @@ router.get("/", async (req, res, next) => {
               CASE WHEN q.usuario_id = $1 THEN quiz_e_do_site(q.id) END AS do_site,
               -- O motivo de uma recusa é conversa entre a moderação
               -- e o dono; não vai para a listagem de mais ninguém.
-              CASE WHEN q.usuario_id = $1 THEN q.moderacao_motivo END AS moderacao_motivo
+              CASE WHEN q.usuario_id = $1 THEN q.moderacao_motivo END AS moderacao_motivo,
+              -- Quem decidiu (ia, admin...): para o dono saber se o motivo
+              -- é um recado da moderação.
+              CASE WHEN q.usuario_id = $1 THEN q.moderacao_por END AS moderacao_por,
+              CASE WHEN q.usuario_id = $1 THEN q.recado_dispensado END AS recado_dispensado
          FROM quizzes q
          LEFT JOIN usuarios u ON u.id = q.usuario_id
          LEFT JOIN capas c ON c.quiz_id = q.id
@@ -231,7 +261,8 @@ router.get("/:id", async (req, res, next) => {
                 WHERE v.quiz_id = q.id AND r.vale_ranking)::int AS avaliacoes,
               ${camposDoAutor(2)},
               (q.usuario_id = $2) AS meu,
-              q.situacao, q.moderacao_motivo
+              q.situacao, q.moderacao_motivo, q.moderacao_por, q.recado_dispensado,
+              ${SQL_EM_CORRECAO} AS em_correcao
          FROM quizzes q
          LEFT JOIN usuarios u ON u.id = q.usuario_id
          LEFT JOIN capas c ON c.quiz_id = q.id
@@ -249,7 +280,11 @@ router.get("/:id", async (req, res, next) => {
       return res.status(404).json({ erro: "Quiz não encontrado" });
     }
 
-    if (quizzes[0].meu !== true) delete quizzes[0].moderacao_motivo;
+    if (quizzes[0].meu !== true) {
+      delete quizzes[0].moderacao_motivo;
+      delete quizzes[0].moderacao_por;
+      delete quizzes[0].recado_dispensado;
+    }
 
     // DONO VÊ O QUIZ; VISITANTE VÊ A VITRINE.
     //
@@ -446,6 +481,21 @@ router.patch("/:id", exigirLogin, async (req, res, next) => {
 
     if (erro) return res.status(400).json({ erro });
 
+    // Em correção, o que vem igual passa (o editor sempre manda tudo);
+    // o que vem diferente é recusado.
+    if (await estaEmCorrecao(pool, id)) {
+      const { rows: [atual] } = await pool.query(
+        "SELECT titulo, descricao, categoria FROM quizzes WHERE id = $1 AND usuario_id = $2",
+        [id, req.usuarioId]
+      );
+      const mudou = atual && (
+        (titulo !== undefined && titulo.trim() !== atual.titulo) ||
+        (descricao !== undefined && (descricao?.trim() || "") !== (atual.descricao ?? "")) ||
+        (categoria !== undefined && categoria !== null && categoria !== atual.categoria)
+      );
+      if (mudou) return res.status(409).json({ erro: MENSAGEM_CORRECAO });
+    }
+
     // COALESCE($1, coluna): parâmetro nulo mantém o valor atual.
     // Evita montar um SQL diferente para cada combinação de campos.
     const { rows } = await pool.query(
@@ -602,6 +652,111 @@ router.patch("/:id/perguntas/:perguntaId", exigirLogin, async (req, res, next) =
  * aposentadas por algum motivo, e carregar o lixo de outro quiz
  * para dentro do novo não ajudaria ninguém.
  */
+/**
+ * POST /api/quizzes/:id/recado/dispensar
+ *
+ * O autor já leu o recado da moderação e tira ele do perfil e da
+ * página do quiz. Um recado novo aparece de novo (migração 029).
+ */
+router.post("/:id/recado/dispensar", exigirLogin, async (req, res, next) => {
+  try {
+    const id = lerId(req.params.id);
+    if (id === null) return res.status(400).json({ erro: "Id inválido" });
+
+    const { rowCount } = await pool.query(
+      "UPDATE quizzes SET recado_dispensado = TRUE WHERE id = $1 AND usuario_id = $2",
+      [id, req.usuarioId]
+    );
+    if (rowCount === 0) return res.status(404).json({ erro: "Quiz não encontrado" });
+
+    // Leu o recado: as notificações dele também contam como lidas.
+    await pool.query(
+      "UPDATE notificacoes SET lida_em = now() WHERE quiz_id = $1 AND usuario_id = $2 AND lida_em IS NULL",
+      [id, req.usuarioId]
+    );
+
+    res.status(204).end();
+  } catch (erro) {
+    next(erro);
+  }
+});
+
+/**
+ * POST /api/quizzes/:id/contestacao
+ * body: { mensagem }
+ *
+ * O autor discorda da recusa (migração 030). O quiz volta para a
+ * fila, na aba "Contestações", com a mensagem dele e o motivo da
+ * recusa a que ele responde. Uma por versão do quiz.
+ */
+router.post(
+  "/:id/contestacao",
+  exigirLogin,
+  limitar({ nome: "contestar", max: 10, janela: 60 * 60, chave: (req) => req.usuarioId }),
+  async (req, res, next) => {
+    const id = lerId(req.params.id);
+    if (id === null) return res.status(400).json({ erro: "Id inválido" });
+
+    const mensagem = typeof req.body?.mensagem === "string" ? req.body.mensagem.trim() : "";
+    if (mensagem.length < 10) {
+      return res.status(400).json({ erro: "Explique em pelo menos 10 letras por que você discorda" });
+    }
+    if (mensagem.length > 600) {
+      return res.status(400).json({ erro: "A contestação pode ter no máximo 600 caracteres" });
+    }
+
+    const cliente = await pool.connect();
+    try {
+      await cliente.query("BEGIN");
+
+      const { rows } = await cliente.query(
+        "SELECT situacao, versao, moderacao_motivo FROM quizzes WHERE id = $1 AND usuario_id = $2 FOR UPDATE",
+        [id, req.usuarioId]
+      );
+      if (rows.length === 0) {
+        await cliente.query("ROLLBACK");
+        return res.status(404).json({ erro: "Quiz não encontrado" });
+      }
+      const quiz = rows[0];
+      if (quiz.situacao !== "recusado") {
+        await cliente.query("ROLLBACK");
+        return res.status(409).json({ erro: "Só dá para contestar um quiz recusado" });
+      }
+
+      const { rowCount } = await cliente.query(
+        `INSERT INTO contestacoes (quiz_id, usuario_id, versao, mensagem, motivo_recusa)
+         VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (quiz_id, versao) DO NOTHING`,
+        [id, req.usuarioId, quiz.versao, mensagem, quiz.moderacao_motivo]
+      );
+      if (rowCount === 0) {
+        await cliente.query("ROLLBACK");
+        return res.status(409).json({
+          erro: "Você já contestou esta decisão. Para tentar de novo, mude o quiz e envie para publicar."
+        });
+      }
+
+      await cliente.query(
+        `UPDATE quizzes
+            SET situacao = 'revisao',
+                moderacao_por = 'contestacao',
+                moderacao_em = now()
+          WHERE id = $1`,
+        [id]
+      );
+      await notificar(cliente, { quizId: id, tipo: "contestacao-enviada", mensagem });
+
+      await cliente.query("COMMIT");
+      res.status(201).json({ quiz: { id, situacao: "revisao" } });
+    } catch (erro) {
+      await cliente.query("ROLLBACK");
+      next(erro);
+    } finally {
+      cliente.release();
+    }
+  }
+);
+
 router.post("/:id/copia", exigirLogin, async (req, res, next) => {
   const id = lerId(req.params.id);
   if (id === null) return res.status(400).json({ erro: "Id inválido" });
@@ -780,6 +935,10 @@ router.post(
   }
 );
 
+// Quanto a pessoa que denuncia espera pela IA antes de receber a
+// resposta "recebida, em análise".
+const ESPERA_TRIAGEM_MS = 6000;
+
 /**
  * POST /api/quizzes/:id/denuncias
  * body: { motivo, detalhe? }
@@ -817,7 +976,17 @@ router.post(
         return res.status(400).json({ erro: "Não dá para denunciar o próprio quiz" });
       }
 
-      const { registrada } = await registrarDenuncia({
+      // Já tem uma aberta? Responde antes de gastar IA com a repetida.
+      const { rows: aberta } = await pool.query(
+        "SELECT 1 FROM denuncias WHERE quiz_id = $1 AND usuario_id = $2 AND resolvida_em IS NULL",
+        [id, req.usuarioId]
+      );
+      if (aberta.length > 0) {
+        return res.status(409).json({ erro: "Você já denunciou este quiz. Obrigado — ele está na fila." });
+      }
+
+      // Gravada na hora; a IA lê em seguida (migrações 025 e 027).
+      const { registrada, id: denunciaId } = await registrarDenuncia({
         quizId: id,
         usuarioId: req.usuarioId,
         motivo,
@@ -828,7 +997,26 @@ router.post(
         return res.status(409).json({ erro: "Você já denunciou este quiz. Obrigado — ele está na fila." });
       }
 
-      res.status(201).json({ denuncia: { recebida: true } });
+      // A IA tem alguns segundos para responder enquanto a pessoa
+      // espera — e aí ela já sabe se a denúncia foi arquivada. Se
+      // demorar mais, a resposta sai e a leitura termina sozinha.
+      const leitura = triarEmSegundoPlano(denunciaId);
+      const triagem = await Promise.race([
+        leitura,
+        new Promise((resolver) => setTimeout(() => resolver(undefined), ESPERA_TRIAGEM_MS))
+      ]);
+      const arquivada = triagem?.veredito === "arquivada";
+
+      res.status(201).json({
+        denuncia: {
+          recebida: true,
+          arquivada,
+          // Ainda lendo: quem denunciou fica sabendo que vai ser analisada.
+          analisando: triagem === undefined,
+          // Arquivada, quem denunciou fica sabendo o porquê.
+          motivo: arquivada ? triagem.motivo : null
+        }
+      });
     } catch (erro) {
       next(erro);
     }
@@ -953,6 +1141,10 @@ router.put(
         await cliente.query("ROLLBACK");
         return res.status(409).json({ erro: MENSAGEM_PUBLICADO });
       }
+      if (await estaEmCorrecao(cliente, id)) {
+        await cliente.query("ROLLBACK");
+        return res.status(409).json({ erro: MENSAGEM_CORRECAO });
+      }
 
       await cliente.query(
         `INSERT INTO capas (quiz_id, tipo, bytes) VALUES ($1, $2, $3)
@@ -1008,6 +1200,10 @@ router.delete("/:id/capa", exigirLogin, async (req, res, next) => {
     if (rows[0].situacao === "publicado") {
       await cliente.query("ROLLBACK");
       return res.status(409).json({ erro: MENSAGEM_PUBLICADO });
+    }
+    if (await estaEmCorrecao(cliente, id)) {
+      await cliente.query("ROLLBACK");
+      return res.status(409).json({ erro: MENSAGEM_CORRECAO });
     }
 
     await cliente.query("DELETE FROM capas WHERE quiz_id = $1", [id]);
@@ -1068,7 +1264,16 @@ router.delete("/:id", exigirLogin, async (req, res, next) => {
 
 /**
  * PUT /api/quizzes/:id/perguntas
- * body: { perguntas: [{ enunciado, segundos, alternativas: [{ texto, correta }] }] }
+ * body: { perguntas: [{ enunciado, segundos, alternativas: [{ texto, correta }] }], apagar?: [ids] }
+ *
+ * `apagar`: perguntas que o autor quer apagar DE VEZ (o resto que sai
+ * da lista é só desativado). Vale para quiz que nunca foi jogado e
+ * para quiz RECUSADO (o autor corrigindo o que a moderação apontou);
+ * as partidas guardam só os pontos, não as respostas de cada
+ * pergunta, então o histórico não se perde. Rascunho já jogado
+ * desativa, como as outras.
+ * Existe porque a moderação lê também as desativadas — uma pergunta
+ * ofensiva desativada faria o quiz ser recusado de novo.
  *
  * Substitui TODAS as perguntas do quiz de uma vez.
  *
@@ -1203,13 +1408,29 @@ router.put("/:id/perguntas", exigirLogin, async (req, res, next) => {
       }
     }
 
-    // Sumiu da tela? Desativa. Não apaga.
+    // Sumiu da tela? Desativa — a não ser que o autor tenha pedido
+    // para apagar e o quiz nunca tenha sido jogado.
     const sumiram = [...idsNoBanco].filter((idExistente) => !idsRecebidos.has(idExistente));
+    const pedidas = new Set(Array.isArray(req.body?.apagar) ? req.body.apagar.filter(Number.isInteger) : []);
+    let apagar = sumiram.filter((idExistente) => pedidas.has(idExistente));
 
-    if (sumiram.length > 0) {
+    if (apagar.length > 0 && donos[0].situacao !== "recusado") {
+      const { rows: [jogado] } = await cliente.query(
+        "SELECT EXISTS (SELECT 1 FROM resultados WHERE quiz_id = $1) AS sim",
+        [id]
+      );
+      if (jogado.sim) apagar = [];
+    }
+
+    if (apagar.length > 0) {
+      await cliente.query("DELETE FROM perguntas WHERE id = ANY($1::int[])", [apagar]);
+    }
+
+    const desativar = sumiram.filter((idExistente) => !apagar.includes(idExistente));
+    if (desativar.length > 0) {
       await cliente.query(
         "UPDATE perguntas SET ativa = FALSE WHERE id = ANY($1::int[])",
-        [sumiram]
+        [desativar]
       );
     }
 
@@ -1221,7 +1442,7 @@ router.put("/:id/perguntas", exigirLogin, async (req, res, next) => {
     // É o COMMIT que torna tudo visível, de uma vez.
     await cliente.query("COMMIT");
 
-    res.json({ ok: true, perguntas: perguntas.length, situacao });
+    res.json({ ok: true, perguntas: perguntas.length, apagadas: apagar.length, situacao });
   } catch (erro) {
     // Qualquer falha no meio desfaz TUDO — inclusive o DELETE lá
     // de cima. Sem isso, um erro na décima pergunta deixaria o

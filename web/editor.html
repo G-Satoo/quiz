@@ -9,7 +9,8 @@
 <body>
   <div class="topo">
     <div class="marca">quiz<span>.</span></div>
-    <a href="index.html" style="font-size:13px">← Catálogo</a>
+    <span id="lugar-sininho"></span>
+    <a href="index.html" class="botao-voltar"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg><span>Catálogo</span></a>
   </div>
 
   <div class="conteudo">
@@ -70,6 +71,7 @@
           <input type="file" id="arquivo-capa" accept="image/png,image/jpeg,image/webp" class="escondido">
           <div class="botoes-capa">
             <button type="button" class="discreto" id="botao-escolher-capa">Escolher imagem</button>
+            <button type="button" class="discreto escondido" id="botao-ajustar-capa">Ajustar</button>
             <button type="button" class="discreto escondido" id="botao-remover-capa">Remover</button>
           </div>
           <!-- A foto é recortada em 3:4 e reduzida para 600x800 aqui
@@ -166,7 +168,36 @@
     </div>
   </div>
 
+<!-- Ajustar a capa: arrastar para posicionar, zoom para aproximar.
+     O quadro já tem o formato da capa (3:4); o que aparece nele é
+     exatamente o que vai para o catálogo. -->
+<dialog id="janela-ajustar-capa" class="janela janela-ajustar-capa">
+  <div class="cabeca-janela">
+    <h2>Ajustar capa</h2>
+    <button type="button" class="discreto icone" id="fechar-ajuste" aria-label="Fechar">✕</button>
+  </div>
+  <p class="subtitulo">Arraste a imagem para posicionar. Use o zoom para aproximar.</p>
+  <div class="quadro-ajuste">
+    <canvas id="tela-ajuste" width="600" height="800" aria-label="Prévia do recorte da capa"></canvas>
+  </div>
+  <label class="zoom-ajuste" for="zoom-capa">
+    <span>Zoom</span>
+    <input type="range" id="zoom-capa" min="1" max="3" step="0.01" value="1">
+  </label>
+  <div class="botoes-confirmar">
+    <button type="button" class="discreto" id="centralizar-capa">Centralizar</button>
+    <span class="espaco-ajuste"></span>
+    <button type="button" class="discreto" id="cancelar-ajuste">Cancelar</button>
+    <button type="button" id="usar-ajuste">Usar esta capa</button>
+  </div>
+</dialog>
+
 <script type="module">
+import { montarSininho } from "./sininho.js";
+import { confirmar } from "./confirmar.js";
+
+// Notificações no topo (some sem sessão).
+montarSininho(document.getElementById("lugar-sininho"));
 // ============================================================
 // Editor de quiz
 //
@@ -280,6 +311,9 @@ let quizId = parametros.get("id") ? Number(parametros.get("id")) : null;
 
 /** O rascunho. É a fonte da verdade da tela. */
 let perguntas = [];
+// Perguntas salvas que o autor mandou apagar de vez; vão no próximo
+// salvamento (o servidor só apaga se o quiz nunca foi jogado).
+let apagadas = [];
 
 /**
  * Quiz já apresentado não se edita: só se bloqueia pergunta ou
@@ -332,6 +366,12 @@ function travarTema(tema) {
 let capaPendente = null;
 let urlPrevia = null;
 
+// A imagem inteira de onde a capa sai, e o enquadramento escolhido:
+// guardados para dar para ajustar de novo sem perder qualidade.
+//   { bitmap, credito, pagina, ajuste: { zoom, ox, oy } }
+// ox/oy: onde fica o canto da imagem dentro do quadro de 600x800.
+let capaFonte = null;
+
 const LARGURA_CAPA = 600;
 const ALTURA_CAPA = 800;
 
@@ -346,25 +386,42 @@ const ALTURA_CAPA = 800;
  * O servidor confere tudo de novo: isto é conveniência, não
  * segurança.
  */
-async function prepararCapa(origem) {
-  const imagem = await createImageBitmap(origem);
+/** A escala que faz a imagem cobrir o quadro inteiro, vezes o zoom. */
+function escalaDa(bitmap, zoom) {
+  return Math.max(LARGURA_CAPA / bitmap.width, ALTURA_CAPA / bitmap.height) * zoom;
+}
 
-  // "cover": preenche o 3:4 inteiro e corta o que sobra, centrado.
-  const escala = Math.max(LARGURA_CAPA / imagem.width, ALTURA_CAPA / imagem.height);
-  const largura = imagem.width * escala;
-  const altura = imagem.height * escala;
+/** Centralizada, sem zoom: o recorte de sempre. */
+function enquadramentoPadrao(bitmap) {
+  const escala = escalaDa(bitmap, 1);
+  return {
+    zoom: 1,
+    ox: (LARGURA_CAPA - bitmap.width * escala) / 2,
+    oy: (ALTURA_CAPA - bitmap.height * escala) / 2
+  };
+}
 
+/** Não deixa sobrar faixa vazia: a imagem sempre cobre o quadro. */
+function prenderNoQuadro(bitmap, ajuste) {
+  const escala = escalaDa(bitmap, ajuste.zoom);
+  const largura = bitmap.width * escala;
+  const altura = bitmap.height * escala;
+  ajuste.ox = Math.min(0, Math.max(LARGURA_CAPA - largura, ajuste.ox));
+  ajuste.oy = Math.min(0, Math.max(ALTURA_CAPA - altura, ajuste.oy));
+}
+
+function desenharCapa(contexto, bitmap, ajuste) {
+  const escala = escalaDa(bitmap, ajuste.zoom);
+  contexto.fillStyle = "#000";
+  contexto.fillRect(0, 0, LARGURA_CAPA, ALTURA_CAPA);
+  contexto.drawImage(bitmap, ajuste.ox, ajuste.oy, bitmap.width * escala, bitmap.height * escala);
+}
+
+async function prepararCapa(bitmap, ajuste) {
   const tela = document.createElement("canvas");
   tela.width = LARGURA_CAPA;
   tela.height = ALTURA_CAPA;
-  tela.getContext("2d").drawImage(
-    imagem,
-    (LARGURA_CAPA - largura) / 2,
-    (ALTURA_CAPA - altura) / 2,
-    largura,
-    altura
-  );
-  imagem.close();
+  desenharCapa(tela.getContext("2d"), bitmap, ajuste);
 
   // WEBP quando o navegador sabe gerar; senão JPEG. Os dois são
   // aceitos pelo servidor.
@@ -386,36 +443,174 @@ function mostrarPrevia(url) {
     previa.append(img);
   }
 
-  if (!travado) $("botao-remover-capa").classList.toggle("escondido", !url);
+  if (!travado && !$("botao-escolher-capa").classList.contains("escondido")) {
+    $("botao-remover-capa").classList.toggle("escondido", !url);
+    $("botao-ajustar-capa").classList.toggle("escondido", !url);
+  }
 }
 
-async function escolherCapa(origem, { credito = null, pagina = null } = {}) {
+/** Gera a capa a partir da fonte e do enquadramento, e mostra. */
+async function aplicarCapaFonte() {
+  const { bitmap, ajuste, credito, pagina } = capaFonte;
+  const blob = await prepararCapa(bitmap, ajuste);
+  capaPendente = { blob, credito, pagina };
+
+  if (urlPrevia) URL.revokeObjectURL(urlPrevia);
+  urlPrevia = URL.createObjectURL(blob);
+  mostrarPrevia(urlPrevia);
+
+  $("credito-capa").textContent = credito ? `Imagem: ${credito}` : "";
+}
+
+/**
+ * Nova capa. `ajustar` abre a janela de ajuste antes (quando a pessoa
+ * escolhe um arquivo); a sugestão da IA entra centralizada, e dá para
+ * ajustar depois pelo botão.
+ */
+async function escolherCapa(origem, { credito = null, pagina = null, ajustar = false } = {}) {
   limparErro();
 
+  let bitmap;
   try {
-    const blob = await prepararCapa(origem);
-    capaPendente = { blob, credito, pagina };
-
-    if (urlPrevia) URL.revokeObjectURL(urlPrevia);
-    urlPrevia = URL.createObjectURL(blob);
-    mostrarPrevia(urlPrevia);
-
-    $("credito-capa").textContent = credito ? `Imagem: ${credito}` : "";
+    bitmap = await createImageBitmap(origem);
   } catch {
     mostrarErro("Não consegui abrir essa imagem. Tente outro arquivo (PNG, JPEG ou WEBP).");
+    return;
   }
+
+  const fonte = { bitmap, credito, pagina, ajuste: enquadramentoPadrao(bitmap) };
+  if (ajustar && !(await abrirAjuste(fonte))) return; // cancelou: fica a capa de antes
+
+  capaFonte = fonte;
+  await aplicarCapaFonte();
 }
 
 $("botao-escolher-capa").addEventListener("click", () => $("arquivo-capa").click());
 
 $("arquivo-capa").addEventListener("change", () => {
   const arquivo = $("arquivo-capa").files[0];
-  if (arquivo) escolherCapa(arquivo);
+  if (arquivo) escolherCapa(arquivo, { ajustar: true });
   $("arquivo-capa").value = "";
+});
+
+// ----- A janela de ajuste -----
+
+/**
+ * Abre a janela com a `fonte` e devolve true se a pessoa confirmou
+ * (aí fonte.ajuste já tem o enquadramento novo).
+ */
+function abrirAjuste(fonte) {
+  return new Promise((resolver) => {
+    const janela = $("janela-ajustar-capa");
+    const tela = $("tela-ajuste");
+    const contexto = tela.getContext("2d");
+    const zoom = $("zoom-capa");
+    const ajuste = { ...fonte.ajuste };
+
+    const redesenhar = () => {
+      prenderNoQuadro(fonte.bitmap, ajuste);
+      desenharCapa(contexto, fonte.bitmap, ajuste);
+    };
+
+    // Zoom ancorado no centro do quadro: aproxima o que está no meio.
+    function mudarZoom(novo) {
+      novo = Math.min(3, Math.max(1, novo));
+      const fator = novo / ajuste.zoom;
+      const cx = LARGURA_CAPA / 2;
+      const cy = ALTURA_CAPA / 2;
+      ajuste.ox = cx - (cx - ajuste.ox) * fator;
+      ajuste.oy = cy - (cy - ajuste.oy) * fator;
+      ajuste.zoom = novo;
+      zoom.value = String(novo);
+      redesenhar();
+    }
+
+    // Arrastar: o deslocamento do ponteiro vira deslocamento no quadro
+    // de 600x800 (o canvas aparece menor na tela).
+    let arraste = null;
+    const aoApertar = (evento) => {
+      tela.setPointerCapture(evento.pointerId);
+      arraste = { x: evento.clientX, y: evento.clientY };
+    };
+    const aoMover = (evento) => {
+      if (!arraste) return;
+      const proporcao = LARGURA_CAPA / tela.getBoundingClientRect().width;
+      ajuste.ox += (evento.clientX - arraste.x) * proporcao;
+      ajuste.oy += (evento.clientY - arraste.y) * proporcao;
+      arraste = { x: evento.clientX, y: evento.clientY };
+      redesenhar();
+    };
+    const aoSoltar = () => (arraste = null);
+    const aoRolar = (evento) => {
+      evento.preventDefault();
+      mudarZoom(ajuste.zoom * (evento.deltaY < 0 ? 1.08 : 1 / 1.08));
+    };
+    const aoMudarZoom = () => mudarZoom(Number(zoom.value));
+    const centralizar = () => {
+      Object.assign(ajuste, enquadramentoPadrao(fonte.bitmap));
+      zoom.value = "1";
+      redesenhar();
+    };
+
+    let confirmou = false;
+    const usar = () => {
+      confirmou = true;
+      janela.close();
+    };
+    const cancelar = () => janela.close();
+
+    tela.addEventListener("pointerdown", aoApertar);
+    tela.addEventListener("pointermove", aoMover);
+    tela.addEventListener("pointerup", aoSoltar);
+    tela.addEventListener("pointercancel", aoSoltar);
+    tela.addEventListener("wheel", aoRolar, { passive: false });
+    zoom.addEventListener("input", aoMudarZoom);
+    $("centralizar-capa").addEventListener("click", centralizar);
+    $("usar-ajuste").addEventListener("click", usar);
+    $("cancelar-ajuste").addEventListener("click", cancelar);
+    $("fechar-ajuste").addEventListener("click", cancelar);
+
+    janela.addEventListener("close", function fechou() {
+      janela.removeEventListener("close", fechou);
+      tela.removeEventListener("pointerdown", aoApertar);
+      tela.removeEventListener("pointermove", aoMover);
+      tela.removeEventListener("pointerup", aoSoltar);
+      tela.removeEventListener("pointercancel", aoSoltar);
+      tela.removeEventListener("wheel", aoRolar);
+      zoom.removeEventListener("input", aoMudarZoom);
+      $("centralizar-capa").removeEventListener("click", centralizar);
+      $("usar-ajuste").removeEventListener("click", usar);
+      $("cancelar-ajuste").removeEventListener("click", cancelar);
+      $("fechar-ajuste").removeEventListener("click", cancelar);
+      if (confirmou) fonte.ajuste = { ...ajuste };
+      resolver(confirmou);
+    });
+
+    zoom.value = String(ajuste.zoom);
+    redesenhar();
+    janela.showModal();
+  });
+}
+
+// "Ajustar": a imagem desta sessão, ou a capa já salva (que vira a fonte).
+$("botao-ajustar-capa").addEventListener("click", async () => {
+  if (!capaFonte) {
+    const img = $("previa-capa").querySelector("img");
+    if (!img) return;
+    try {
+      const bitmap = await createImageBitmap(await (await fetch(img.src)).blob());
+      capaFonte = { bitmap, credito: null, pagina: null, ajuste: enquadramentoPadrao(bitmap) };
+    } catch {
+      mostrarErro("Não consegui abrir a capa para ajustar.");
+      return;
+    }
+  }
+  if (await abrirAjuste(capaFonte)) await aplicarCapaFonte();
 });
 
 $("botao-remover-capa").addEventListener("click", () => {
   capaPendente = "remover";
+  capaFonte = null;
   $("credito-capa").textContent = "";
   mostrarPrevia(null);
 });
@@ -516,6 +711,27 @@ function mostrarErro(mensagem) {
   $("erro").scrollIntoView({ behavior: "smooth", block: "nearest" });
 }
 
+/**
+ * Modo correção (recusado com histórico): só as perguntas mudam.
+ * Título, descrição, categoria e capa ficam travados — o servidor
+ * recusa do mesmo jeito; aqui é para a pessoa saber antes de tentar.
+ */
+function aplicarCorrecao() {
+  $("motivo-trava").textContent = "Este quiz está em correção.";
+  $("detalhe-trava").textContent =
+    "Ele já esteve no ar e foi devolvido pela moderação. Corrija as perguntas — apagar, trocar, gerar novas — " +
+    "e envie de novo. Título, descrição, categoria e capa ficam como estão.";
+  $("aviso-travado").classList.remove("escondido");
+  $("aviso-travado").classList.add("aviso-correcao");
+
+  for (const id of ["titulo", "descricao", "categoria"]) {
+    $(id).disabled = true;
+  }
+  $("botao-escolher-capa").classList.add("escondido");
+  $("botao-remover-capa").classList.add("escondido");
+  $("botao-ajustar-capa").classList.add("escondido");
+}
+
 function limparErro() {
   $("erro").classList.add("escondido");
 }
@@ -548,6 +764,7 @@ function aplicarTrava() {
   }
   $("botao-escolher-capa").classList.add("escondido");
   $("botao-remover-capa").classList.add("escondido");
+  $("botao-ajustar-capa").classList.add("escondido");
 
   document.querySelector(".gerador").classList.add("escondido");
   $("botao-adicionar").classList.add("escondido");
@@ -620,8 +837,14 @@ if (quizId) {
     autor = quiz.autor ?? null;
     if (quiz.tema) travarTema(quiz.tema);
 
-    travado = somenteLeitura || (quiz.partidas ?? 0) > 0 || situacao === "publicado";
+    // Recusado se edita sempre, mesmo já jogado: é o caminho para o
+    // autor corrigir o que a moderação apontou (inclusive completar
+    // depois de um moderador remover uma pergunta) sem perder acessos,
+    // notas e ranking. A análise roda de novo ao enviar.
+    travado = somenteLeitura || situacao === "publicado" ||
+      ((quiz.partidas ?? 0) > 0 && situacao !== "recusado");
     if (travado) aplicarTrava();
+    else if (quiz.em_correcao) aplicarCorrecao();
 
     desenharSituacao();
 
@@ -775,15 +998,41 @@ function desenharPergunta(pergunta, indice) {
 
   const remover = alternar;
 
+  // Apagar de vez: só em quiz que ainda se edita (não travado) e para
+  // pergunta já salva. A moderação lê também as desativadas, então
+  // uma pergunta imprópria precisa sair, não só ficar fora da partida.
+  const lixeira = document.createElement("button");
+  lixeira.type = "button";
+  lixeira.className = "discreto icone lixeira-pergunta";
+  // Desenhada em traço, na cor do texto — como os outros ícones da linha.
+  lixeira.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16"/><path d="M10 11v6M14 11v6"/><path d="M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12"/><path d="M9 7V4h6v3"/></svg>';
+  lixeira.title = "Apagar esta pergunta de vez";
+  lixeira.setAttribute("aria-label", "Apagar esta pergunta de vez");
+  const podeApagar = !naoSalva && !travado && !somenteLeitura;
+  if (!podeApagar) lixeira.classList.add("escondido");
+  lixeira.addEventListener("click", async () => {
+    const ok = await confirmar({
+      titulo: "Apagar esta pergunta?",
+      texto: `“${pergunta.enunciado || "Pergunta sem enunciado"}” sai do quiz de vez quando você salvar.`,
+      sim: "Apagar"
+    });
+    if (!ok) return;
+    apagadas.push(pergunta.id);
+    perguntas.splice(indice, 1);
+    desenhar();
+    $("aviso-salvo").textContent = "Pergunta apagada. Salve o quiz para confirmar.";
+    $("aviso-salvo").classList.remove("escondido");
+  });
+
   if (pergunta.ativa === false) {
     const aviso = document.createElement("span");
     aviso.className = "selo-desativada";
     aviso.textContent = "fora da partida";
     if (somenteLeitura) { conferir.classList.add("escondido"); remover.classList.add("escondido"); }
-    cabecalho.append(numero, aviso, tempo, conferir, subir, descer, remover);
+    cabecalho.append(numero, aviso, tempo, conferir, subir, descer, remover, lixeira);
   } else {
     if (somenteLeitura) { conferir.classList.add("escondido"); remover.classList.add("escondido"); }
-    cabecalho.append(numero, tempo, conferir, subir, descer, remover);
+    cabecalho.append(numero, tempo, conferir, subir, descer, remover, lixeira);
   }
 
   // ----- Enunciado -----
@@ -1188,7 +1437,8 @@ async function salvar({ avisar = true } = {}) {
     // A validação de verdade é do servidor — ele conhece as
     // regras e é quem não pode ser contornado. A tela só repassa
     // a mensagem, que já vem dizendo QUAL pergunta está errada.
-    const resposta = await pedir("PUT", `/api/quizzes/${quizId}/perguntas`, { perguntas: paraEnviar });
+    const resposta = await pedir("PUT", `/api/quizzes/${quizId}/perguntas`, { perguntas: paraEnviar, apagar: apagadas });
+    apagadas = [];
 
     situacao = resposta.situacao;
     await gravarCapa();

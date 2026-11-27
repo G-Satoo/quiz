@@ -51,6 +51,7 @@
 import { randomUUID } from "node:crypto";
 import { WebSocketServer } from "ws";
 
+import { pool } from "../../db/pool.js";
 import { lerSessao, NOME_COOKIE } from "../servicos/sessao.js";
 import { normalizarCodigo } from "../util/codigo.js";
 import * as salas from "./salas.js";
@@ -415,7 +416,41 @@ async function apresentar(socket, { codigo: bruto }) {
 }
 
 /**
- * Um jogador entra com código e apelido. Sem conta.
+ * O nome com que uma conta aparece na sala: o da conta, cortado no
+ * tamanho de apelido. Nulo se a conta sumiu (aí vale o apelido).
+ */
+async function nomeDaConta(usuarioId) {
+  const { rows } = await pool.query("SELECT nome FROM usuarios WHERE id = $1", [usuarioId]);
+  const nome = rows[0]?.nome?.trim().slice(0, 20).trim();
+  return nome && !validarApelido(nome) ? nome : null;
+}
+
+/**
+ * `base` se ninguém na sala usa esse nome; senão o primeiro de
+ * "base 2", "base 3"... que esteja livre, cortando a base para o
+ * total caber nos 20 caracteres de um apelido.
+ */
+function nomeLivre(base, jogadores) {
+  const usados = new Set(jogadores.map((j) => j.apelido.toLowerCase()));
+  if (!usados.has(base.toLowerCase())) return base;
+
+  for (let n = 2; ; n++) {
+    const sufixo = ` ${n}`;
+    const candidato = base.slice(0, 20 - sufixo.length).trim() + sufixo;
+    if (!usados.has(candidato.toLowerCase())) return candidato;
+  }
+}
+
+/**
+ * Um jogador entra com código e apelido.
+ *
+ * Quem está LOGADO não escolhe apelido: entra com o nome da conta,
+ * que é o mesmo do ranking e do perfil. O nome vem do banco, pela
+ * conta do cookie — o apelido que o cliente mandar é ignorado.
+ * Quem entra sem conta continua com o apelido digitado.
+ *
+ * E quem apresenta a sala não entra nela como jogador: está vendo
+ * as respostas no telão.
  *
  * O `jogadorId` opcional é a retomada: quando a conexão cai e o
  * navegador reconecta sozinho, ele manda de volta o id que
@@ -428,20 +463,60 @@ async function entrar(socket, { codigo: bruto, apelido, jogadorId: anterior }) {
   const codigo = normalizarCodigo(bruto);
   if (!codigo) return recusar(socket, "codigo-invalido", "Código inválido");
 
-  const erroApelido = validarApelido(apelido);
+  const salaAntes = await salas.ler(codigo);
+  if (!salaAntes) return recusar(socket, "sala-inexistente", "Sala não encontrada");
+
+  if (socket.usuarioId && socket.usuarioId === salaAntes.apresentadorId) {
+    return recusar(
+      socket,
+      "apresentador-na-sala",
+      "Você é quem apresenta esta sala. Para jogar, entre com outra conta ou sem conta."
+    );
+  }
+
+  const daConta = socket.usuarioId ? await nomeDaConta(socket.usuarioId) : null;
+  const nome = daConta ?? apelido;
+
+  const erroApelido = validarApelido(nome);
   if (erroApelido) return recusar(socket, "apelido-invalido", erroApelido);
+
+  let limpo = nome.trim();
+  const jogadores = await salas.listarJogadores(codigo);
 
   // Reaproveita o id anterior só se ele for mesmo daquele apelido
   // naquela sala — aceitar qualquer id que o cliente mandasse
   // deixaria alguém assumir a pontuação de outro jogador.
-  const jaEstava = anterior
-    ? (await salas.listarJogadores(codigo)).find(
-        (j) => j.id === anterior && j.apelido.toLowerCase() === apelido.trim().toLowerCase()
-      )
+  let jaEstava = anterior
+    ? jogadores.find((j) => j.id === anterior && j.apelido.toLowerCase() === limpo.toLowerCase())
     : null;
 
-  const jogadorId = jaEstava ? anterior : randomUUID();
-  const limpo = apelido.trim();
+  // Com conta, a própria conta prova quem é: a mesma pessoa abrindo
+  // de outro aparelho (ou depois de fechar a aba) volta ao MESMO
+  // lugar, com os pontos, em vez de ser recusada por "nome em uso".
+  if (!jaEstava && socket.usuarioId) {
+    const contas = await salas.lerContas(codigo);
+    const meu = Object.entries(contas).find(([, conta]) => conta === socket.usuarioId)?.[0];
+    jaEstava = meu ? jogadores.find((j) => j.id === meu) : null;
+  }
+
+  // Na sala de espera, quem fecha a aba sai da lista — às vezes um
+  // instante antes de a reconexão chegar. O id antigo (um UUID que só
+  // a própria aba conhece) continua valendo se ninguém o ocupa agora.
+  const idLivre = typeof anterior === "string" && /^[0-9a-f-]{36}$/.test(anterior) && !jogadores.some((j) => j.id === anterior);
+
+  const jogadorId = jaEstava ? jaEstava.id : idLivre ? anterior : randomUUID();
+
+  // Nome repetido na sala, para quem entra COM CONTA. O nome da conta
+  // não é escolha da pessoa (não dá para "tentar outro"), então em vez
+  // de recusar ela ganha um número: "Caio", "Caio 2", "Caio 3". Acontece
+  // quando alguém sem conta já escolheu esse apelido, ou com duas contas
+  // de mesmo nome. Quem volta ao próprio lugar mantém o nome que tinha.
+  // Sem conta, continua a recusa: aí basta escolher outro apelido.
+  if (jaEstava) {
+    limpo = jaEstava.apelido;
+  } else if (daConta) {
+    limpo = nomeLivre(limpo, jogadores.filter((j) => j.id !== jogadorId));
+  }
 
   const resultado = await salas.entrar(codigo, { jogadorId, apelido: limpo });
 
@@ -449,7 +524,9 @@ async function entrar(socket, { codigo: bruto, apelido, jogadorId: anterior }) {
     const mensagens = {
       "sala-inexistente": "Sala não encontrada",
       "sala-cheia": "Esta sala está cheia",
-      "apelido-em-uso": "Já tem alguém com esse apelido na sala"
+      "apelido-em-uso": daConta
+        ? `Já tem alguém chamado ${limpo} na sala`
+        : "Já tem alguém com esse apelido na sala"
     };
     return recusar(socket, resultado.motivo, mensagens[resultado.motivo]);
   }
@@ -473,7 +550,7 @@ async function entrar(socket, { codigo: bruto, apelido, jogadorId: anterior }) {
     // O quiz vai junto para a tela final oferecer "Denunciar este
     // quiz" — quem joga é quem mais vê o conteúdo de perto.
     sala: { codigo, titulo: sala.titulo, fase: sala.fase, quizId: sala.quizId },
-    voce: { id: jogadorId, apelido: limpo, retomou: Boolean(jaEstava) }
+    voce: { id: jogadorId, apelido: limpo, retomou: Boolean(jaEstava || idLivre), comConta: Boolean(daConta) }
   });
 
   // Todo mundo (inclusive quem acabou de entrar) recebe a lista

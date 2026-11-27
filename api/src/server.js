@@ -34,6 +34,7 @@ import rotasSalas from "./rotas/salas.js";
 import rotasGeracao from "./rotas/geracao.js";
 import rotasRanking from "./rotas/ranking.js";
 import rotasModeracao from "./rotas/moderacao.js";
+import rotasNotificacoes from "./rotas/notificacoes.js";
 import { pendurarWebSocket } from "./tempo-real/servidor-ws.js";
 
 export const app = express();
@@ -96,6 +97,7 @@ app.use("/api/salas", rotasSalas);
 app.use("/api/geracao", rotasGeracao);
 app.use("/api/ranking", rotasRanking);
 app.use("/api/moderacao", rotasModeracao);
+app.use("/api/notificacoes", rotasNotificacoes);
 
 // As telas são servidas pela própria API, e não por um servidor
 // separado. Isso faz a conexão WebSocket ser de MESMA ORIGEM, o

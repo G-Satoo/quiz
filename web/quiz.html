@@ -12,7 +12,8 @@
 
   <div class="topo">
     <a class="marca" href="index.html">quiz<span>.</span></a>
-    <a href="index.html" style="font-size:13px">← Catálogo</a>
+    <span id="lugar-sininho"></span>
+    <a href="index.html" class="botao-voltar"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg><span>Catálogo</span></a>
   </div>
 
   <div class="conteudo conteudo-quiz">
@@ -36,7 +37,11 @@
 
         <button type="button" class="botao-pagina cheio" id="botao-jogar">▶ Abrir sala</button>
         <button type="button" class="botao-pagina" id="botao-duplicar">Duplicar</button>
-        <a class="botao-pagina escondido" id="botao-editar">Editar</a>
+        <!-- Recusado: corrigir e contestar são as duas saídas, lado a lado. -->
+        <div class="par-botoes">
+          <a class="botao-pagina escondido" id="botao-editar">Editar</a>
+          <button type="button" class="botao-pagina escondido" id="botao-contestar">Contestar</button>
+        </div>
         <a class="link-denunciar escondido" id="link-denunciar">⚑ Denunciar</a>
 
         <p class="credito-capa escondido" id="credito-capa"></p>
@@ -114,7 +119,24 @@
     </section>
   </div>
 
+<!-- Só para o dono, quando a moderação deixou um recado. Flutua no
+     canto: não muda o layout da página, e some ao ser dispensado. -->
+<aside class="recado-flutuante escondido" id="recado-moderacao" role="status">
+  <span class="icone-recado"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 7l9 6 9-6"/></svg></span>
+  <div class="texto-recado-flutuante">
+    <strong>Recado da moderação</strong>
+    <p id="texto-recado"></p>
+    <div class="acoes-recado">
+      <a class="escondido" id="editar-recado">Editar</a>
+      <button type="button" class="link-botao escondido" id="contestar-recado">Contestar decisão</button>
+      <a href="notificacoes.html">Ver notificações</a>
+    </div>
+  </div>
+  <button type="button" class="fechar-recado" id="fechar-recado" aria-label="Fechar">✕</button>
+</aside>
+
 <script type="module">
+import { montarSininho } from "./sininho.js";
 // ============================================================
 // A página de um quiz
 //
@@ -130,8 +152,12 @@
 // ============================================================
 
 import { SEM_AUTOR, montarAvatar, montarAvatarSemRosto } from "./avatar.js";
-import { confirmarCopia } from "./confirmar.js";
+import { confirmarCopia, contestar, dispensarRecado, recadoDaModeracao } from "./confirmar.js";
 import { artePorCategoria, coresDaCategoria } from "./capas.js";
+import { chipsDoQuiz } from "./info-card.js";
+
+// Notificações no topo (some sem sessão).
+montarSininho(document.getElementById("lugar-sininho"));
 
 const $ = (id) => document.getElementById(id);
 
@@ -224,6 +250,36 @@ function desenhar() {
   if (SITUACOES[quiz.situacao]) {
     $("selo-situacao").textContent = SITUACOES[quiz.situacao];
     $("selo-situacao").classList.remove("escondido");
+  }
+
+  // O recado da moderação, se houver, para o dono (a API só manda o
+  // motivo para ele).
+  const recado = quiz.meu ? recadoDaModeracao(quiz) : null;
+  if (recado) {
+    $("texto-recado").textContent = recado;
+    $("recado-moderacao").classList.remove("escondido");
+    $("fechar-recado").onclick = () => $("recado-moderacao").classList.add("escondido");
+    // Aparecer conta como ler: na próxima visita ele não volta (nem
+    // como notificação nova).
+    dispensarRecado(quiz.id).then(() => montarSininho($("lugar-sininho")));
+  }
+
+  // Recusado: o autor pode contestar (uma vez por versão do quiz).
+  if (quiz.meu && quiz.situacao === "recusado") {
+    const abrirContestacao = async () => {
+      const enviou = await contestar({
+        quizId: quiz.id,
+        tituloDoQuiz: quiz.titulo,
+        motivoDaRecusa: quiz.moderacao_motivo ?? ""
+      });
+      if (enviou) location.reload();
+    };
+    $("botao-contestar").classList.remove("escondido");
+    $("botao-contestar").onclick = abrirContestacao;
+    $("contestar-recado").classList.remove("escondido");
+    $("contestar-recado").onclick = abrirContestacao;
+    $("editar-recado").href = `editor.html?id=${quiz.id}`;
+    $("editar-recado").classList.remove("escondido");
   }
 
   // Nota: só quando alguém avaliou. "★ 0,0" diria que é ruim.
@@ -403,7 +459,7 @@ function cartaoRecomendado(q) {
 
   const meta = document.createElement("div");
   meta.className = "meta-card";
-  meta.textContent = `${q.perguntas} perguntas · ${numero(q.partidas)} acessos`;
+  meta.append(...chipsDoQuiz(q, { acessos: true, formatar: numero }));
 
   cartao.append(capa, titulo, meta);
   return cartao;

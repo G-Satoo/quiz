@@ -5,3 +5,6 @@ dist/
 
 # Configuração local do Claude Code, não faz parte do projeto
 .claude/
+
+# Pedidos e respostas do modo IA_PROVEDOR=sessao (só local)
+.ia-sessao/

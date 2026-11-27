@@ -86,6 +86,8 @@ describe("uma partida pelas telas", () => {
     // Pela página do quiz, que é por onde o catálogo leva: o botão
     // "Abrir sala" de lá apresenta com todas as perguntas.
     await telao.goto(`${base}/quiz.html?id=${dados.quiz.id}`);
+    // O título chega pelo fetch, depois de a página abrir: espera ele.
+    await telao.locator("#titulo", { hasText: "Quiz de teste" }).waitFor({ timeout: 5000 });
     assert.equal(await telao.locator("#titulo").textContent(), "Quiz de teste");
     await telao.locator("#botao-jogar").click();
     await telao.locator("#tela-espera").waitFor();

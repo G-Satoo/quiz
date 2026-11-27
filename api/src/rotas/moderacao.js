@@ -12,7 +12,8 @@ import { Router } from "express";
 
 import { pool } from "../../db/pool.js";
 import { exigirAdmin, exigirLogin } from "../middlewares/autenticacao.js";
-import { lerInteiro } from "../util/validacao.js";
+import { lerInteiro, MIN_PERGUNTAS } from "../util/validacao.js";
+import { notificar } from "../servicos/notificacoes.js";
 
 const router = Router();
 
@@ -38,17 +39,47 @@ router.get("/fila", async (req, res, next) => {
                     THEN '/api/quizzes/' || q.id || '/capa?v=' || q.versao END) AS capa_url,
               q.situacao, q.moderacao_motivo, q.moderacao_por, q.versao,
               u.nome AS autor,
+              -- O que a IA sugere ao administrador: a da análise de
+              -- publicação, se foi ela que mandou para cá; senão, a da
+              -- denúncia aberta mais recente que trouxe uma.
+              COALESCE(
+                CASE WHEN q.situacao = 'revisao' AND q.moderacao_por = 'ia' THEN q.sugestao_ia END,
+                (SELECT d.sugestao FROM denuncias d
+                  WHERE d.quiz_id = q.id AND d.resolvida_em IS NULL AND d.sugestao IS NOT NULL
+                  ORDER BY d.criada_em DESC LIMIT 1)
+              ) AS sugestao,
+              -- O recado ao autor que a IA escreveu, da mesma fonte da
+              -- sugestão: a tela já preenche o motivo com ele.
+              COALESCE(
+                CASE WHEN q.situacao = 'revisao' AND q.moderacao_por = 'ia' THEN q.recado_ia END,
+                (SELECT d.recado FROM denuncias d
+                  WHERE d.quiz_id = q.id AND d.resolvida_em IS NULL AND d.recado IS NOT NULL
+                  ORDER BY d.criada_em DESC LIMIT 1)
+              ) AS recado,
+              -- O autor contestou a recusa: o que ele disse e a que respondia.
+              (SELECT json_build_object('mensagem', c.mensagem, 'motivo_recusa', c.motivo_recusa,
+                                        'criada_em', c.criada_em)
+                 FROM contestacoes c
+                WHERE c.quiz_id = q.id AND c.resolvida_em IS NULL
+                ORDER BY c.criada_em DESC LIMIT 1) AS contestacao,
               COALESCE((
                 SELECT json_agg(json_build_object(
-                         'motivo', d.motivo, 'detalhe', d.detalhe, 'criada_em', d.criada_em
+                         'motivo', d.motivo, 'detalhe', d.detalhe, 'criada_em', d.criada_em,
+                         'triagem', d.triagem, 'triagem_motivo', d.triagem_motivo
                        ) ORDER BY d.criada_em)
                   FROM denuncias d
                  WHERE d.quiz_id = q.id AND d.resolvida_em IS NULL
               ), '[]') AS denuncias,
               COALESCE((
                 SELECT json_agg(json_build_object(
+                         'id', p.id,
                          'enunciado', p.enunciado,
                          'ativa', p.ativa,
+                         -- Apontada pela IA, na análise ou numa denúncia aberta.
+                         'suspeita', p.id = ANY(q.perguntas_suspeitas) OR EXISTS (
+                           SELECT 1 FROM denuncias d
+                            WHERE d.quiz_id = q.id AND d.resolvida_em IS NULL
+                              AND p.id = ANY(d.perguntas_suspeitas)),
                          'alternativas', (
                            SELECT json_agg(json_build_object('texto', a.texto, 'correta', a.correta)
                                            ORDER BY a.ordem)
@@ -92,6 +123,21 @@ router.post("/:id", async (req, res, next) => {
   }
   if (versao === null) return res.status(400).json({ erro: "Informe a versão que você revisou" });
 
+  // Publicar com menos perguntas que o mínimo poria no catálogo um
+  // quiz que não abre sala (acontece depois de remover perguntas).
+  if (decisao === "publicar") {
+    const { rows } = await pool.query(
+      "SELECT COUNT(*)::int AS ativas FROM perguntas WHERE quiz_id = $1 AND ativa",
+      [id]
+    );
+    if (rows[0].ativas < MIN_PERGUNTAS) {
+      return res.status(409).json({
+        erro: `Com ${rows[0].ativas} pergunta(s) no jogo o quiz não abre sala (mínimo ${MIN_PERGUNTAS}). ` +
+          "Recuse e diga ao autor o que corrigir."
+      });
+    }
+  }
+
   // Recusar sem dizer por quê deixa o dono sem saber o que corrigir.
   const texto = typeof motivo === "string" ? motivo.trim().slice(0, 300) : "";
   if (decisao === "recusar" && !texto) {
@@ -102,6 +148,12 @@ router.post("/:id", async (req, res, next) => {
 
   try {
     await cliente.query("BEGIN");
+
+    // Como estava antes: decide qual notificação o autor recebe.
+    const { rows: antes } = await cliente.query(
+      "SELECT situacao, moderacao_por FROM quizzes WHERE id = $1 FOR UPDATE",
+      [id]
+    );
 
     const { rowCount } = await cliente.query(
       `UPDATE quizzes
@@ -132,8 +184,96 @@ router.post("/:id", async (req, res, next) => {
       [id]
     );
 
+    // A notificação nasce na mesma transação da decisão.
+    const estava = antes[0];
+
+    // Era uma contestação: ela fica respondida, e a notificação diz isso.
+    if (estava.moderacao_por === "contestacao") {
+      await cliente.query(
+        `UPDATE contestacoes SET resolvida_em = now(), aceita = $2, resposta = $3
+          WHERE quiz_id = $1 AND resolvida_em IS NULL`,
+        [id, decisao === "publicar", texto || null]
+      );
+    }
+
+    const tipo = estava.moderacao_por === "contestacao"
+      ? (decisao === "publicar" ? "contestacao-aceita" : "contestacao-negada")
+      : decisao === "recusar" ? "recusado"
+      : estava.situacao === "publicado" ? (texto ? "aviso" : null) // "manter no ar": só se houver recado
+      : estava.moderacao_por === "denuncias" ? "devolvido"
+      : "publicado";
+    if (tipo) await notificar(cliente, { quizId: id, tipo, mensagem: texto || null });
+
     await cliente.query("COMMIT");
     res.json({ quiz: { id, situacao: decisao === "publicar" ? "publicado" : "recusado" } });
+  } catch (erro) {
+    await cliente.query("ROLLBACK");
+    next(erro);
+  } finally {
+    cliente.release();
+  }
+});
+
+/**
+ * DELETE /api/moderacao/:id/perguntas/:perguntaId
+ * body: { versao }
+ *
+ * O administrador tira do quiz uma pergunta imprópria — sem
+ * precisar recusar o quiz inteiro por causa dela.
+ *
+ * APAGA, não bloqueia: pergunta bloqueada o dono desbloqueia quando
+ * quiser, sem passar pela moderação, e a ofensiva voltaria ao jogo.
+ *
+ * A versão sobe (é uma edição) e volta na resposta, para a tela do
+ * administrador continuar decidindo sobre o que ele está vendo.
+ */
+router.delete("/:id/perguntas/:perguntaId", async (req, res, next) => {
+  const id = lerInteiro(req.params.id, { padrao: null, minimo: 1, maximo: 2147483647 });
+  const perguntaId = lerInteiro(req.params.perguntaId, { padrao: null, minimo: 1, maximo: 2147483647 });
+  const versao = lerInteiro(req.body?.versao, { padrao: null, minimo: 0, maximo: 2147483647 });
+
+  if (id === null || perguntaId === null) return res.status(400).json({ erro: "Id inválido" });
+  if (versao === null) return res.status(400).json({ erro: "Informe a versão que você revisou" });
+
+  const cliente = await pool.connect();
+
+  try {
+    await cliente.query("BEGIN");
+
+    const { rows: quiz } = await cliente.query(
+      "SELECT versao FROM quizzes WHERE id = $1 FOR UPDATE",
+      [id]
+    );
+    if (quiz.length === 0) {
+      await cliente.query("ROLLBACK");
+      return res.status(404).json({ erro: "Quiz não encontrado" });
+    }
+    if (quiz[0].versao !== versao) {
+      await cliente.query("ROLLBACK");
+      return res.status(409).json({ erro: "O autor editou o quiz depois que você abriu. Recarregue a fila." });
+    }
+
+    const { rowCount } = await cliente.query(
+      "DELETE FROM perguntas WHERE id = $1 AND quiz_id = $2",
+      [perguntaId, id]
+    );
+    if (rowCount === 0) {
+      await cliente.query("ROLLBACK");
+      return res.status(404).json({ erro: "Pergunta não encontrada" });
+    }
+
+    const { rows } = await cliente.query(
+      `UPDATE quizzes
+          SET versao = versao + 1,
+              perguntas_suspeitas = array_remove(perguntas_suspeitas, $2)
+        WHERE id = $1
+        RETURNING versao,
+                  (SELECT COUNT(*) FROM perguntas p WHERE p.quiz_id = $1 AND p.ativa)::int AS ativas`,
+      [id, perguntaId]
+    );
+
+    await cliente.query("COMMIT");
+    res.json({ quiz: { id, versao: rows[0].versao, ativas: rows[0].ativas } });
   } catch (erro) {
     await cliente.query("ROLLBACK");
     next(erro);

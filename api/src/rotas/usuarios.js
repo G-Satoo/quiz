@@ -12,16 +12,21 @@ import { pool } from "../../db/pool.js";
 import { conferirSenha, gerarHash } from "../servicos/senha.js";
 import { criarSessao, encerrarSessoesDoUsuario, NOME_COOKIE, opcoesCookie } from "../servicos/sessao.js";
 import { limitar } from "../middlewares/limite.js";
-import { exigirLogin } from "../middlewares/autenticacao.js";
+import { exigirLogin, loginOpcional } from "../middlewares/autenticacao.js";
 import { ErroIA, moderarBanner, moderarFoto, moderarTextoPerfil } from "../servicos/ia.js";
 import { tipoPelosBytes } from "../servicos/capa.js";
 import { lerInteiro, validarEmail, validarNome, validarSenha } from "../util/validacao.js";
 
 const router = Router();
 
+const NOME_EM_USO = "Esse nome já está em uso. Escolha outro.";
+
 /**
  * POST /api/usuarios
  * body: { nome, email, senha }
+ *
+ * O nome é único entre as contas (migração 024), sem diferenciar
+ * maiúsculas: é ele que aparece no ranking, no perfil e na sala.
  */
 router.post(
   "/",
@@ -36,13 +41,23 @@ router.post(
       // ON CONFLICT DO NOTHING em vez de "consulta se já existe e
       // depois insere": entre a consulta e o INSERT cabe outra
       // requisição com o mesmo e-mail. Quem decide é o UNIQUE.
-      const { rows } = await pool.query(
-        `INSERT INTO usuarios (nome, email, senha_hash)
-         VALUES ($1, $2, $3)
-         ON CONFLICT (email) DO NOTHING
-         RETURNING id, nome, email, criado_em`,
-        [nome.trim(), email.trim().toLowerCase(), await gerarHash(senha)]
-      );
+      let rows;
+      try {
+        ({ rows } = await pool.query(
+          `INSERT INTO usuarios (nome, email, senha_hash)
+           VALUES ($1, $2, $3)
+           ON CONFLICT (email) DO NOTHING
+           RETURNING id, nome, email, criado_em`,
+          [nome.trim(), email.trim().toLowerCase(), await gerarHash(senha)]
+        ));
+      } catch (erro) {
+        // O ON CONFLICT acima só cobre o e-mail; nome repetido estoura
+        // o índice único da migração 024.
+        if (erro.constraint === "usuarios_nome_unico") {
+          return res.status(409).json({ erro: NOME_EM_USO });
+        }
+        throw erro;
+      }
 
       if (rows.length === 0) {
         return res.status(409).json({ erro: "Este e-mail já está cadastrado" });
@@ -52,6 +67,37 @@ router.post(
       res.cookie(NOME_COOKIE, await criarSessao(usuario.id), opcoesCookie());
 
       res.status(201).json({ usuario });
+    } catch (erro) {
+      next(erro);
+    }
+  }
+);
+
+/**
+ * GET /api/usuarios/nome-disponivel?nome=Caio
+ *
+ * Para o formulário avisar ENQUANTO a pessoa digita que o nome já
+ * tem dono. Os nomes já são públicos (ranking, perfis), então
+ * responder sim ou não não entrega nada novo. Logado, o próprio nome
+ * conta como livre — é o caso de quem abre "Editar perfil".
+ */
+router.get(
+  "/nome-disponivel",
+  limitar({ nome: "nome-disponivel", max: 120, janela: 60 }),
+  loginOpcional,
+  async (req, res, next) => {
+    try {
+      const nome = typeof req.query.nome === "string" ? req.query.nome.trim() : "";
+      if (!nome) return res.status(400).json({ erro: "Informe o nome" });
+
+      const { rows } = await pool.query(
+        `SELECT 1 FROM usuarios
+          WHERE lower(trim(nome)) = lower($1)
+            AND id IS DISTINCT FROM $2`,
+        [nome, req.usuarioId]
+      );
+
+      res.json({ disponivel: rows.length === 0 });
     } catch (erro) {
       next(erro);
     }
@@ -186,6 +232,15 @@ router.patch("/eu", exigirLogin, async (req, res, next) => {
     const novoNome = nome === undefined ? atual.nome : nome.trim();
     const novaBio = bio === undefined ? atual.bio : (bio?.trim() || null);
 
+    // Nome novo que já tem dono: recusa antes de gastar IA com ele.
+    if (novoNome.toLowerCase() !== atual.nome.trim().toLowerCase()) {
+      const { rows: dono } = await pool.query(
+        "SELECT 1 FROM usuarios WHERE lower(trim(nome)) = lower($1) AND id <> $2",
+        [novoNome, req.usuarioId]
+      );
+      if (dono.length > 0) return res.status(409).json({ erro: NOME_EM_USO });
+    }
+
     // Só gasta IA com texto novo. Apagar a bio não precisa de análise
     // (e não pode ficar travado se a IA estiver fora do ar).
     if (novoNome !== atual.nome || (novaBio !== null && novaBio !== atual.bio)) {
@@ -213,6 +268,9 @@ router.patch("/eu", exigirLogin, async (req, res, next) => {
 
     res.json({ usuario: rows[0] });
   } catch (erro) {
+    // Duas pessoas pegando o mesmo nome ao mesmo tempo: a consulta
+    // acima não pega, o índice único (migração 024) pega.
+    if (erro.constraint === "usuarios_nome_unico") return res.status(409).json({ erro: NOME_EM_USO });
     next(erro);
   }
 });

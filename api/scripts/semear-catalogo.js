@@ -25,6 +25,10 @@
 //      jogadores ganham contas (jogador1@quiz.dev...), porque o
 //      ranking só conta quem joga com conta.
 //   5. Aplica as capas ilustradas de db/capas/.
+//   6. O que mostra as telas mais novas: dois autores que publicam
+//      como anônimos, um quiz cuja conta foi apagada (autor
+//      desconhecido), a fila de moderação com um exemplo de cada aba
+//      e as notificações desses autores.
 //
 // Os passos 3 e 4 são dado FALSO, e estão aqui só para
 // demonstração: essas seções existem para medir uso real, e num
@@ -624,6 +628,101 @@ const ACESSOS = {
   "Harry Potter":      [12, 3, 1]
 };
 
+// ---------- A fila de moderação, com um exemplo de cada aba ----------
+//
+// Casos que de fato chegam a um moderador (a IA recusa sozinha o
+// que é claramente impróprio; o que sobra é dúvida e denúncia):
+//
+//   aguardando  a IA não confirmou um fato recente e pediu um humano;
+//   tirados     três denúncias de resposta desatualizada tiraram do ar;
+//   no ar       uma denúncia que procede, o quiz segue no catálogo.
+//
+// A leitura da IA (triagem, sugestão, recado ao autor) vem escrita
+// aqui, como se ela tivesse analisado: o semear roda sem IA.
+const FILA_DEMO = [
+  {
+    autor: 15, // Lara
+    titulo: "Copa do Mundo de 2026", categoria: "esportes",
+    etiquetas: ["futebol", "copa", "curiosidades"],
+    descricao: "A primeira Copa com 48 seleções, em três países.",
+    situacao: "revisao", moderacao_por: "ia",
+    moderacao_motivo: "A pergunta 3 aponta Carlo Ancelotti como técnico do Brasil na Copa de 2026; não consegui confirmar esse fato recente.",
+    sugestao: "Conferir numa fonte atual quem é o técnico do Brasil na Copa de 2026 (pergunta 3). Se estiver certo, publicar; se não, recusar pedindo a correção.",
+    recado: "Conferimos a pergunta 3, sobre o técnico do Brasil na Copa de 2026, e o seu quiz foi publicado. Obrigado!",
+    suspeitas: [3],
+    perguntas: [
+      ["Quantas seleções disputam a Copa de 2026?", ["48", "32", "40", "64"]],
+      ["Quais países sediam a Copa de 2026?", ["Estados Unidos, México e Canadá", "Estados Unidos e México", "Canadá e Estados Unidos", "Só os Estados Unidos"]],
+      ["Quem é o técnico do Brasil na Copa de 2026?", ["Carlo Ancelotti", "Dorival Júnior", "Tite", "Fernando Diniz"]],
+      ["Em que estádio foi o jogo de abertura?", ["Estádio Azteca", "MetLife Stadium", "SoFi Stadium", "BC Place"]],
+      ["Qual país sediou a Copa pela terceira vez em 2026?", ["México", "Estados Unidos", "Canadá", "Nenhum"]],
+      ["Em que estádio foi a final de 2026?", ["MetLife Stadium", "Estádio Azteca", "Rose Bowl", "AT&T Stadium"]],
+      ["Quem venceu a Copa anterior, em 2022?", ["Argentina", "França", "Croácia", "Brasil"]],
+      ["Em que países será a Copa de 2030, a do centenário?", ["Espanha, Portugal e Marrocos", "Uruguai", "Arábia Saudita", "Brasil"]],
+      ["Quantas vagas diretas a América do Sul teve em 2026?", ["6", "4", "5", "8"]],
+      ["De quanto em quanto tempo acontece a Copa do Mundo?", ["4 anos", "2 anos", "3 anos", "5 anos"]]
+    ]
+  },
+  {
+    autor: 20, // Bruno
+    titulo: "Seleção brasileira de hoje", categoria: "esportes",
+    etiquetas: ["futebol", "seleção", "brasil"],
+    descricao: "Técnico, capitão e camisa 10: o que você sabe da seleção atual?",
+    situacao: "revisao", moderacao_por: "denuncias",
+    moderacao_motivo: "Denunciado por 3 pessoas. Fora do catálogo até um administrador revisar.",
+    perguntas: [
+      ["Quem é o técnico da seleção brasileira masculina?", ["Dorival Júnior", "Carlo Ancelotti", "Tite", "Fernando Diniz"]],
+      ["Quantas Copas do Mundo o Brasil já venceu?", ["5", "4", "6", "3"]],
+      ["Em que estádio o Brasil perdeu de 7 a 1 para a Alemanha?", ["Mineirão", "Maracanã", "Arena Corinthians", "Beira-Rio"]],
+      ["Qual jogador é o maior artilheiro da história da seleção?", ["Neymar", "Pelé", "Ronaldo", "Romário"]],
+      ["De que cor é a camisa titular da seleção?", ["Amarela", "Azul", "Verde", "Branca"]],
+      ["Qual é o apelido da seleção brasileira?", ["Canarinho", "Tricolor", "Fúria", "Celeste"]],
+      ["Em que ano o Brasil ganhou o primeiro ouro olímpico no futebol masculino?", ["2016", "2012", "2000", "1996"]],
+      ["Qual seleção é a maior rival do Brasil na América do Sul?", ["Argentina", "Uruguai", "Chile", "Colômbia"]],
+      ["Quem fez o gol do penta na final de 2002?", ["Ronaldo", "Rivaldo", "Ronaldinho", "Kaká"]],
+      ["Em que país foi a Copa de 2022?", ["Catar", "Rússia", "Brasil", "Estados Unidos"]]
+    ],
+    denuncias: [21, 22, 23].map((quem) => ({
+      quem,
+      detalhe: "A resposta do técnico está desatualizada: o Dorival saiu em 2025, hoje o técnico é o Carlo Ancelotti.",
+      triagem: "duvida",
+      triagem_motivo: "A denúncia diz que o técnico mudou; é um fato que muda com o tempo e precisa ser conferido por um humano.",
+      sugestao: "Conferir quem é o técnico atual e, se mudou, pedir ao autor que atualize o gabarito da pergunta 1.",
+      recado: "Uma informação do seu quiz sobre o técnico da seleção pode estar desatualizada. Verifique a pergunta 1 e atualize o gabarito.",
+      suspeitas: [1]
+    }))
+  },
+  {
+    autor: 18, // Davi
+    titulo: "Brasil em números", categoria: "geografia",
+    etiquetas: ["brasil", "dados", "mapa"],
+    descricao: "População, área, estados: o Brasil em dados.",
+    situacao: "publicado", moderacao_por: "ia",
+    moderacao_motivo: "Tudo certo com o quiz.",
+    perguntas: [
+      ["Segundo o Censo 2022 do IBGE, qual é a população do Brasil?", ["Cerca de 211 milhões", "Cerca de 203 milhões", "Cerca de 180 milhões", "Cerca de 250 milhões"]],
+      ["Quantos estados tem o Brasil, sem contar o Distrito Federal?", ["26", "27", "25", "24"]],
+      ["Qual é o estado mais populoso?", ["São Paulo", "Minas Gerais", "Rio de Janeiro", "Bahia"]],
+      ["Qual é a área aproximada do Brasil?", ["8,5 milhões de km²", "5 milhões de km²", "12 milhões de km²", "3 milhões de km²"]],
+      ["Qual é a capital do Brasil?", ["Brasília", "Rio de Janeiro", "São Paulo", "Salvador"]],
+      ["Com quantos países o Brasil faz fronteira?", ["10", "8", "12", "6"]],
+      ["Qual é o maior estado em área?", ["Amazonas", "Pará", "Mato Grosso", "Minas Gerais"]],
+      ["Qual é o menor estado em área?", ["Sergipe", "Alagoas", "Rio de Janeiro", "Espírito Santo"]],
+      ["Qual é a cidade mais populosa do Brasil?", ["São Paulo", "Rio de Janeiro", "Brasília", "Salvador"]],
+      ["Quantas regiões oficiais tem o Brasil?", ["5", "4", "6", "7"]]
+    ],
+    denuncias: [{
+      quem: 19,
+      detalhe: "O Censo 2022 do IBGE deu cerca de 203 milhões de habitantes. A resposta marcada (211 milhões) não é a do Censo 2022, que a pergunta cita.",
+      triagem: "procede",
+      triagem_motivo: "A pergunta cita o Censo 2022, que registrou cerca de 203 milhões; a alternativa marcada está errada.",
+      sugestao: "Pedir ao autor que corrija o gabarito da pergunta 1.",
+      recado: "Na pergunta 1, o Censo 2022 do IBGE registrou cerca de 203 milhões de habitantes. Corrija o gabarito e envie de novo.",
+      suspeitas: [1]
+    }]
+  }
+];
+
 // ---------- Sorteio reprodutível ----------
 //
 // Math.random daria um catálogo diferente a cada execução. Com
@@ -740,10 +839,13 @@ async function semear() {
 
     // Rodar de novo não duplica: some a versão anterior de cada
     // quiz deste catálogo antes de criar a nova.
+    const titulos = [...CATALOGO, ...FILA_DEMO].map((q) => q.titulo);
     await cliente.query(
-      "DELETE FROM quizzes WHERE usuario_id = ANY($1) AND titulo = ANY($2)",
-      [[usuarioId, ...contas], CATALOGO.map((q) => q.titulo)]
+      // usuario_id nulo: o quiz "sem autor" de uma rodada anterior.
+      "DELETE FROM quizzes WHERE (usuario_id = ANY($1) OR usuario_id IS NULL) AND titulo = ANY($2)",
+      [[usuarioId, ...contas], titulos]
     );
+    await cliente.query("DELETE FROM notificacoes WHERE usuario_id = ANY($1)", [[usuarioId, ...contas]]);
 
     // 2. Os quizzes. A ordem de criação também é embaralhada:
     // senão "Todos os quizzes", que ordena pelo mais novo,
@@ -837,7 +939,9 @@ async function semear() {
           // sorteado dentro do prazo.
           pontos: Array.from({ length: acertos }, () => pontosDoAcerto(20, entre(1000, 18000)))
             .reduce((a, b) => a + b, 0),
-          posicao: 1,
+          // Nem todo mundo ganha: a posição é sorteada entre os que
+          // jogaram, com o 1º lugar mais raro que os outros juntos.
+          posicao: 1 + Math.floor(sortear() ** 1.3 * Math.min(jogos, 8)),
           quando,
           f: sortear()
         });
@@ -872,11 +976,84 @@ async function semear() {
     // 5. As capas ilustradas (db/capas/), para os quizzes que têm.
     const capas = await aplicarCapasDoCatalogo(cliente);
 
+    // 6a. Dois autores que publicam como anônimos (Gabi_quiz e Caio).
+    await cliente.query(
+      "UPDATE usuarios SET anonimo = (id = ANY($1)) WHERE id = ANY($2)",
+      [[contas[2], contas[11]], contas]
+    );
+
+    // 6b. Um quiz cuja conta foi apagada: aparece como "Autor
+    // desconhecido". Depois das capas, que procuram pelo autor.
+    await cliente.query(
+      "UPDATE quizzes SET usuario_id = NULL WHERE titulo = 'Sistema Solar' AND usuario_id = ANY($1)",
+      [[usuarioId, ...contas]]
+    );
+
+    // 6c. A fila de moderação, com as notificações dos autores.
+    for (const exemplo of FILA_DEMO) {
+      const autor = contas[exemplo.autor - 1];
+      const { rows: [criado] } = await cliente.query(
+        `INSERT INTO quizzes (usuario_id, titulo, descricao, categoria, tema, etiquetas, situacao,
+                              moderacao_por, moderacao_motivo, moderacao_em, sugestao_ia, recado_ia,
+                              partidas)
+         VALUES ($1, $2, $3, $4, $2, $5, $6, $7, $8, now() - interval '5 hours', $9, $10, $11)
+         RETURNING id`,
+        [autor, exemplo.titulo, exemplo.descricao, exemplo.categoria, exemplo.etiquetas,
+         exemplo.situacao, exemplo.moderacao_por, exemplo.moderacao_motivo,
+         exemplo.sugestao ?? null, exemplo.recado ?? null,
+         exemplo.situacao === "publicado" || exemplo.moderacao_por === "denuncias" ? entre(20, 60) : 0]
+      );
+
+      const ids = [];
+      for (const [ordem, [enunciado, alternativas]] of exemplo.perguntas.entries()) {
+        const { rows: [pergunta] } = await cliente.query(
+          "INSERT INTO perguntas (quiz_id, ordem, enunciado, segundos) VALUES ($1, $2, $3, 20) RETURNING id",
+          [criado.id, ordem, enunciado]
+        );
+        ids.push(pergunta.id);
+        const correta = alternativas[0];
+        for (const [posicao, texto] of embaralhar(alternativas).entries()) {
+          await cliente.query(
+            "INSERT INTO alternativas (pergunta_id, ordem, texto, correta) VALUES ($1, $2, $3, $4)",
+            [pergunta.id, posicao, texto, texto === correta]
+          );
+        }
+      }
+      // A IA aponta pelo número da pergunta; o banco guarda o id.
+      const paraIds = (numeros = []) => numeros.map((n) => ids[n - 1]);
+
+      if (exemplo.suspeitas) {
+        await cliente.query("UPDATE quizzes SET perguntas_suspeitas = $2 WHERE id = $1",
+          [criado.id, paraIds(exemplo.suspeitas)]);
+      }
+
+      for (const d of exemplo.denuncias ?? []) {
+        await cliente.query(
+          `INSERT INTO denuncias (quiz_id, usuario_id, motivo, detalhe, triagem, triagem_motivo,
+                                  sugestao, recado, perguntas_suspeitas, criada_em)
+           VALUES ($1, $2, 'outro', $3, $4, $5, $6, $7, $8, now() - interval '3 hours')`,
+          [criado.id, contas[d.quem - 1], d.detalhe, d.triagem, d.triagem_motivo,
+           d.sugestao, d.recado, paraIds(d.suspeitas)]
+        );
+      }
+
+      const tipo = exemplo.moderacao_por === "denuncias" ? "tirado-do-ar"
+        : exemplo.situacao === "revisao" ? "em-revisao" : null;
+      if (tipo) {
+        await cliente.query(
+          `INSERT INTO notificacoes (usuario_id, quiz_id, quiz_titulo, tipo, mensagem, criada_em)
+           VALUES ($1, $2, $3, $4, $5, now() - interval '5 hours')`,
+          [autor, criado.id, exemplo.titulo, tipo, exemplo.moderacao_motivo]
+        );
+      }
+    }
+
     await cliente.query("COMMIT");
 
     console.log(`${capas} capa(s) ilustrada(s) aplicada(s).`);
     console.log(`Removidos ${removidos} quiz(zes) sem pergunta.`);
     console.log(`Criados ${CATALOGO.length} quizzes, de autores variados.`);
+    console.log(`Fila de moderação: ${FILA_DEMO.length} exemplos (aguardando, tirado do ar, no ar com denúncia).`);
     console.log(`Conta de demonstração: ${EMAIL} (senha: ${SENHA}).`);
   } catch (erro) {
     await cliente.query("ROLLBACK");

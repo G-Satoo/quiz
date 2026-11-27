@@ -27,15 +27,19 @@
           <input id="codigo" class="codigo" maxlength="6" autocomplete="off"
                  autocapitalize="characters" spellcheck="false" required>
 
-          <label for="apelido">Seu apelido</label>
-          <input id="apelido" maxlength="20" autocomplete="off" required>
+          <!-- Sem conta: o apelido. Logado: o nome da conta, sem campo. -->
+          <div id="bloco-apelido">
+            <label for="apelido">Seu apelido</label>
+            <input id="apelido" maxlength="20" autocomplete="off" required>
+          </div>
+          <p class="entrando-como escondido" id="entrando-como"></p>
 
           <button type="submit" class="largo" id="botao">Entrar</button>
         </form>
       </div>
 
-      <p style="text-align:center;margin-top:20px">
-        <a href="index.html" style="font-size:13px">← Ver o catálogo de quizzes</a>
+      <p class="rodape-voltar">
+        <a href="index.html" class="botao-voltar"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg><span>Ver o catálogo de quizzes</span></a>
       </p>
     </section>
 
@@ -163,6 +167,26 @@ if (codigoDaUrl) {
   $("apelido").focus();
 }
 
+// ----- Logado? Entra com o nome da conta -----
+// O servidor usa o nome da conta de qualquer jeito (pelo cookie);
+// aqui é só para a tela não pedir um apelido que seria ignorado.
+let nomeDaConta = null;
+
+fetch("/api/usuarios/eu")
+  .then((resposta) => (resposta.ok ? resposta.json() : null))
+  .then((dados) => {
+    if (!dados?.usuario) return;
+    nomeDaConta = dados.usuario.nome;
+    $("bloco-apelido").classList.add("escondido");
+    $("apelido").required = false;
+    const forte = document.createElement("strong");
+    forte.textContent = nomeDaConta; // texto, nunca innerHTML
+    $("entrando-como").replaceChildren("Você vai entrar como ", forte, ".");
+    $("entrando-como").classList.remove("escondido");
+    if (codigoDaUrl) $("botao").focus();
+  })
+  .catch(() => {});
+
 // ----- Retomar sozinho, se a aba foi recarregada no meio -----
 try {
   const guardado = JSON.parse(sessionStorage.getItem(GUARDADO) ?? "null");
@@ -184,7 +208,7 @@ $("formulario").addEventListener("submit", async (evento) => {
   $("botao").disabled = true;
 
   codigoSala = $("codigo").value.trim().toUpperCase();
-  apelido = $("apelido").value.trim();
+  apelido = nomeDaConta ?? $("apelido").value.trim();
   meuId = null;
 
   // Confere a sala por HTTP ANTES de abrir o WebSocket. Dá para
@@ -196,6 +220,10 @@ $("formulario").addEventListener("submit", async (evento) => {
     if (!resposta.ok) {
       const { erro } = await resposta.json();
       return mostrarErro(erro ?? "Sala não encontrada");
+    }
+    const { sala } = await resposta.json();
+    if (sala.voce_apresenta) {
+      return mostrarErro("Você é quem apresenta esta sala. Para jogar, entre com outra conta ou sem conta.");
     }
   } catch {
     return mostrarErro("Não consegui falar com o servidor");
@@ -237,6 +265,8 @@ function tratar(mensagem) {
 
   if (mensagem.tipo === "bem-vindo") {
     meuId = mensagem.voce.id;
+    // O nome que vale é o que o servidor deu (com conta, o da conta).
+    apelido = mensagem.voce.apelido;
 
     // Quem jogou é quem mais viu o conteúdo de perto. A denúncia
     // em si acontece no catálogo, que já sabe quem está logado.

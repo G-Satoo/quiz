@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Notificações — Quiz</title>
+  <link rel="stylesheet" href="estilo.css">
+</head>
+<body>
+  <div class="topo">
+    <a class="marca" href="index.html">quiz<span>.</span></a>
+    <span id="lugar-sininho"></span>
+    <a href="index.html" class="botao-voltar"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg><span>Catálogo</span></a>
+  </div>
+
+  <!--
+    O histórico do que a moderação decidiu sobre os quizzes da pessoa.
+    Cada notificação leva ao que dá para fazer com ela: ver o quiz,
+    editar e mandar de novo (se foi recusado), marcar como lida,
+    apagar. Abrir a página conta como ler todas — as novas continuam
+    destacadas até sair dela.
+  -->
+  <div class="conteudo conteudo-notificacoes">
+    <div class="cabeca-notificacoes">
+      <h1>Notificações</h1>
+      <div class="filtros-notificacoes" role="tablist">
+        <button type="button" class="filtro ativo" data-filtro="todas">Todas</button>
+        <button type="button" class="filtro" data-filtro="nao-lidas">Não lidas</button>
+      </div>
+    </div>
+
+    <div id="erro" class="erro escondido"></div>
+    <div id="sem-conta" class="vazio escondido">
+      Entre na sua conta para ver suas notificações. <a href="index.html">Ir para o catálogo</a>
+    </div>
+    <div id="vazio" class="vazio escondido"></div>
+
+    <ul class="lista-notificacoes" id="lista"></ul>
+  </div>
+
+<script type="module">
+import { destinoDa, marcarLida, marcarTodasLidas, montarSininho, quando, textoDaNotificacao } from "./sininho.js";
+import { confirmar, contestar } from "./confirmar.js";
+
+const $ = (id) => document.getElementById(id);
+
+let todas = [];
+let filtro = "todas";
+// As que chegaram não lidas: ficam destacadas nesta visita, mesmo
+// depois de a página marcar tudo como lido.
+const novasNestaVisita = new Set();
+
+async function carregar() {
+  const resposta = await fetch("/api/notificacoes?limite=100");
+  if (resposta.status === 401) {
+    $("sem-conta").classList.remove("escondido");
+    return;
+  }
+  if (!resposta.ok) throw new Error("Não consegui carregar as notificações");
+
+  ({ notificacoes: todas } = await resposta.json());
+  for (const n of todas) if (!n.lida_em) novasNestaVisita.add(n.id);
+  desenhar();
+
+  // Viu a lista: as novas viram lidas (o sininho zera).
+  if (novasNestaVisita.size > 0) {
+    await marcarTodasLidas().catch(() => {});
+    for (const n of todas) n.lida_em ??= new Date().toISOString();
+    montarSininho($("lugar-sininho"));
+  }
+}
+
+function desenhar() {
+  const visiveis = filtro === "nao-lidas" ? todas.filter((n) => novasNestaVisita.has(n.id) || !n.lida_em) : todas;
+
+  $("vazio").textContent = filtro === "nao-lidas"
+    ? "Nenhuma notificação nova."
+    : "Nada por aqui ainda. Quando a moderação decidir algo sobre um quiz seu — publicar, recusar, pedir mudanças — aparece aqui.";
+  $("vazio").classList.toggle("escondido", visiveis.length > 0);
+
+  $("lista").replaceChildren(...visiveis.map(desenharItem));
+}
+
+function botao(texto, classe, acao) {
+  const b = document.createElement(acao ? "button" : "a");
+  if (acao) {
+    b.type = "button";
+    b.addEventListener("click", acao);
+  }
+  b.className = classe;
+  b.textContent = texto;
+  return b;
+}
+
+function desenharItem(n) {
+  const { icone, titulo, mensagem } = textoDaNotificacao(n);
+  const nova = novasNestaVisita.has(n.id) || !n.lida_em;
+
+  const item = document.createElement("li");
+  item.className = `notificacao tipo-${n.tipo}` + (nova ? " nao-lida" : "");
+
+  const marca = document.createElement("span");
+  marca.className = "icone-notificacao";
+  marca.innerHTML = icone;
+
+  const corpo = document.createElement("div");
+  corpo.className = "corpo-notificacao";
+
+  const topo = document.createElement("div");
+  topo.className = "topo-notificacao";
+  const forte = document.createElement("strong");
+  forte.textContent = titulo; // texto, nunca innerHTML
+  const hora = document.createElement("span");
+  hora.className = "hora-notificacao";
+  hora.textContent = quando(n.criada_em);
+  hora.title = new Date(n.criada_em).toLocaleString("pt-BR");
+  topo.append(forte, hora);
+  if (nova) {
+    const selo = document.createElement("span");
+    selo.className = "selo-nova";
+    selo.textContent = "Nova";
+    topo.append(selo);
+  }
+
+  // O recado da moderação, inteiro, num bloco à parte.
+  const texto = document.createElement("p");
+  texto.className = n.mensagem ? "recado-notificacao" : "mensagem-notificacao";
+  texto.textContent = mensagem;
+
+  const acoes = document.createElement("div");
+  acoes.className = "acoes-notificacao";
+
+  if (n.quiz_id) {
+    const ver = botao("Ver quiz", "botao-acao", null);
+    ver.href = destinoDa(n);
+    acoes.append(ver);
+  }
+
+  // Recusado e ainda recusado: corrigir e mandar de novo, ou contestar.
+  if (n.quiz_id && n.quiz_situacao === "recusado") {
+    const editar = botao("Editar e enviar de novo", "botao-acao principal", null);
+    editar.href = `editor.html?id=${n.quiz_id}`;
+    acoes.append(editar);
+
+    if (!n.ja_contestado && (n.tipo === "recusado" || n.tipo === "contestacao-negada")) {
+      acoes.append(botao("Contestar decisão", "botao-acao", async () => {
+        const enviou = await contestar({
+          quizId: n.quiz_id,
+          tituloDoQuiz: n.quiz_titulo,
+          motivoDaRecusa: n.mensagem ?? ""
+        });
+        if (enviou) {
+          await carregar();
+          montarSininho($("lugar-sininho"));
+        }
+      }));
+    }
+  }
+  if (n.quiz_id && n.quiz_situacao === "revisao" && n.tipo === "contestacao-enviada") {
+    const espera = document.createElement("span");
+    espera.className = "aguardando-contestacao";
+    espera.textContent = "Aguardando o moderador";
+    acoes.append(espera);
+  }
+
+  acoes.append(
+    botao(n.lida_em && !novasNestaVisita.has(n.id) ? "Marcar como não lida" : "Marcar como lida", "discreto", async () => {
+      const lida = !(n.lida_em && !novasNestaVisita.has(n.id));
+      await marcarLida(n.id, lida).catch(() => {});
+      n.lida_em = lida ? new Date().toISOString() : null;
+      novasNestaVisita.delete(n.id);
+      desenhar();
+      montarSininho($("lugar-sininho"));
+    }),
+    botao("Apagar", "discreto botao-apagar-notificacao", async () => {
+      const ok = await confirmar({ titulo: "Apagar esta notificação?", texto: titulo, sim: "Apagar" });
+      if (!ok) return;
+      const resposta = await fetch(`/api/notificacoes/${n.id}`, { method: "DELETE" });
+      if (!resposta.ok) return;
+      todas = todas.filter((x) => x.id !== n.id);
+      desenhar();
+      montarSininho($("lugar-sininho"));
+    })
+  );
+
+  corpo.append(topo, texto, acoes);
+  item.append(marca, corpo);
+  return item;
+}
+
+for (const b of document.querySelectorAll("[data-filtro]")) {
+  b.addEventListener("click", () => {
+    filtro = b.dataset.filtro;
+    for (const x of document.querySelectorAll("[data-filtro]")) x.classList.toggle("ativo", x === b);
+    desenhar();
+  });
+}
+
+montarSininho($("lugar-sininho"));
+carregar().catch((erro) => {
+  $("erro").textContent = erro.message;
+  $("erro").classList.remove("escondido");
+});
+</script>
+</body>
+</html>
