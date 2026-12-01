@@ -123,11 +123,13 @@ export function contestar({ quizId, tituloDoQuiz, motivoDaRecusa = "" }) {
     recusa.textContent = motivoDaRecusa; // texto, nunca innerHTML
 
     const rotulo = document.createElement("label");
-    rotulo.textContent = "Por que você discorda?";
+    // Às vezes a recusa é uma pergunta ("o que você quis dizer?"):
+    // a contestação é onde o autor responde.
+    rotulo.textContent = "Por que você discorda — ou o que você quis dizer?";
     const campo = document.createElement("textarea");
     campo.rows = 5;
     campo.maxLength = 600;
-    campo.placeholder = "Ex.: a pergunta 5 cita o nome de uma cidade, não é palavrão.";
+    campo.placeholder = "Ex.: na pergunta 4 eu quis dizer a altura a partir do nível do mar — aí é o Everest.";
     rotulo.append(campo);
 
     const contador = document.createElement("small");

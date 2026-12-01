@@ -12,6 +12,7 @@
     "test:integracao": "node --test --test-concurrency=1 tests/integracao/*.test.js",
     "test:e2e": "node --test tests/e2e/*.test.js",
     "semear:catalogo": "node scripts/semear-catalogo.js",
+    "semear:fila": "node scripts/semear-catalogo.js --fila",
     "admin": "node scripts/tornar-admin.js",
     "capturas": "node scripts/capturas.js",
     "capas:catalogo": "node scripts/capas-catalogo.js"

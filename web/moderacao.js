@@ -41,7 +41,19 @@ const MOTIVOS = {
   outro: "Outro"
 };
 
-const QUEM = { ia: "a IA", admin: "um administrador", denuncias: "as denúncias", anterior: "regra antiga" };
+const QUEM = {
+  ia: "a IA", admin: "um administrador", denuncias: "as denúncias", anterior: "regra antiga",
+  // Na contestação, o motivo guardado é o da recusa contestada.
+  contestacao: "recusa contestada"
+};
+
+// Os mesmos nomes do editor e do catálogo.
+const NOMES_CATEGORIA = {
+  geral: "Geral", anime: "Anime", games: "Games", filmes: "Filmes",
+  musica: "Música", esportes: "Esportes", historia: "História",
+  ciencia: "Ciência", tecnologia: "Tecnologia", educacao: "Educação",
+  geografia: "Geografia", natureza: "Natureza", culinaria: "Culinária"
+};
 
 const TRIAGEM = {
   procede: "IA: procede",
@@ -271,7 +283,7 @@ function desenharItem(quiz, { grupo = "aguardando", aberto = false } = {}) {
   }
 
   const meta = elemento("div", "meta-moderacao",
-    `por ${quiz.autor ?? "conta removida"} · ${quiz.categoria}` +
+    `por ${quiz.autor ?? "conta removida"} · ${NOMES_CATEGORIA[quiz.categoria] ?? quiz.categoria}` +
     (quiz.moderacao_motivo ? ` · ${QUEM[quiz.moderacao_por] ?? quiz.moderacao_por}: ${quiz.moderacao_motivo}` : ""));
 
   resumo.append(linha, meta);
@@ -281,17 +293,6 @@ function desenharItem(quiz, { grupo = "aguardando", aberto = false } = {}) {
   const corpo = elemento("div", "corpo-fila");
   const erro = elemento("div", "erro escondido");
 
-  // O que a IA faria. É sugestão: quem decide é o administrador.
-  if (quiz.sugestao) {
-    const caixa = elemento("div", "sugestao-ia");
-    const icone = elemento("span", "icone-sugestao");
-    icone.innerHTML = ROBO;
-    const texto = elemento("div");
-    texto.append(elemento("strong", null, "Sugestão da IA"), elemento("p", null, quiz.sugestao));
-    caixa.append(icone, texto);
-    corpo.append(caixa);
-  }
-
   // A contestação do autor: o que ele disse, e a recusa a que responde.
   if (quiz.contestacao) {
     const caixa = elemento("div", "contestacao-moderacao");
@@ -300,6 +301,22 @@ function desenharItem(quiz, { grupo = "aguardando", aberto = false } = {}) {
     if (quiz.contestacao.motivo_recusa) {
       caixa.append(elemento("p", "recusa-anterior", `Recusa anterior: ${quiz.contestacao.motivo_recusa}`));
     }
+    // A IA lê em segundo plano; a sugestão dela aparece na próxima vez.
+    if (quiz.contestacao.analise === "pendente") {
+      caixa.append(elemento("p", "recusa-anterior",
+        "A IA ainda está lendo a contestação: a sugestão dela aparece quando você abrir a fila de novo."));
+    }
+    corpo.append(caixa);
+  }
+
+  // O que a IA faria. É sugestão: quem decide é o administrador.
+  if (quiz.sugestao) {
+    const caixa = elemento("div", "sugestao-ia");
+    const icone = elemento("span", "icone-sugestao");
+    icone.innerHTML = ROBO;
+    const texto = elemento("div");
+    texto.append(elemento("strong", null, "Sugestão da IA"), elemento("p", null, quiz.sugestao));
+    caixa.append(icone, texto);
     corpo.append(caixa);
   }
 
@@ -388,6 +405,20 @@ function desenharItem(quiz, { grupo = "aguardando", aberto = false } = {}) {
 
   // ----- decidir -----
   const acoes = elemento("div", "acoes-moderacao");
+
+  // O título no catálogo. Renomear serve ao quiz que só envelheceu
+  // ("de hoje" vira "em 2024"): as respostas ficam como estão. A IA
+  // propõe quando é o caso; o administrador confere. Vale ao
+  // publicar (ou devolver) — recusado, o quiz nem está no catálogo.
+  const rotuloTitulo = elemento("label", "rotulo-recado", "Título no catálogo");
+  const campoTitulo = elemento("input", "campo-titulo-moderacao");
+  campoTitulo.type = "text";
+  campoTitulo.maxLength = 140;
+  campoTitulo.value = quiz.titulo_sugerido ?? quiz.titulo;
+  rotuloTitulo.htmlFor = campoTitulo.id = `titulo-fila-${quiz.id}`;
+  if (quiz.titulo_sugerido) {
+    rotuloTitulo.append(elemento("span", "escrito-pela-ia", `sugerido pela IA — era “${quiz.titulo}”`));
+  }
   const motivo = elemento("textarea");
   motivo.rows = 3;
   motivo.maxLength = 300;
@@ -412,10 +443,13 @@ function desenharItem(quiz, { grupo = "aguardando", aberto = false } = {}) {
     try {
       // A versão vai junto: se o autor editou depois que a fila
       // abriu, o servidor recusa — não se aprova o que não se leu.
+      const titulo = campoTitulo.value.trim();
       await pedir("POST", `/api/moderacao/${quiz.id}`, {
         decisao,
         motivo: motivo.value.trim() || undefined,
-        versao: quiz.versao
+        versao: quiz.versao,
+        // Só se mudou: o mesmo título não é renomear.
+        ...(decisao === "publicar" && titulo !== quiz.titulo ? { titulo } : {})
       });
       depoisDeDecidir(item);
     } catch (e) {
@@ -430,7 +464,7 @@ function desenharItem(quiz, { grupo = "aguardando", aberto = false } = {}) {
 
   const botoes = elemento("div", "botoes-moderacao");
   botoes.append(aprovar, recusar);
-  acoes.append(erro, rotuloMotivo, motivo, botoes);
+  acoes.append(erro, rotuloTitulo, campoTitulo, rotuloMotivo, motivo, botoes);
   corpo.append(acoes);
 
   item.append(corpo);

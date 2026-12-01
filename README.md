@@ -5,7 +5,7 @@ entram pelo celular com um código, e as perguntas aparecem para
 todo mundo ao mesmo tempo — com cronômetro e placar atualizando em
 tempo real.
 
-`Node 22` · `PostgreSQL 16` · `Redis 7` · `WebSocket` · `Docker Compose` · `Playwright` · `258 testes`
+`Node 22` · `PostgreSQL 16` · `Redis 7` · `WebSocket` · `Docker Compose` · `Playwright` · `269 testes`
 
 ![testes](https://github.com/G-Satoo/quiz/actions/workflows/testes.yml/badge.svg)
 
@@ -19,6 +19,10 @@ tempo real.
 |---|---|
 | <img src="docs/capturas/celular-pergunta.png" width="260" alt="Pergunta no celular"> | <img src="docs/capturas/celular-resultado.png" width="260" alt="Resultado no celular"> |
 
+| A fila de moderação, com a triagem da IA | E o autor fica sabendo |
+|---|---|
+| ![Fila de moderação com as denúncias e a sugestão da IA](docs/capturas/moderacao.png) | ![Notificações do autor, com editar e contestar](docs/capturas/notificacoes.png) |
+
 ## O que dá para fazer
 
 - **Jogar ao vivo.** O apresentador abre a sala; a turma entra pelo
@@ -30,10 +34,20 @@ tempo real.
   de novo traz perguntas novas, sem repetir as que já existem.
 - **Catálogo público moderado.** Um quiz só entra no catálogo
   depois que a IA lê perguntas e capa; ela também define a
-  categoria. Quem joga pode denunciar: a IA faz a triagem (arquiva o
+  categoria. Antes de recusar dizendo que uma resposta está errada,
+  ela responde a pergunta de novo, às cegas: se não confirmar, o quiz
+  vai para um moderador com "não consegui confirmar", e não com
+  "o autor errou". Quem joga pode denunciar: a IA faz a triagem (arquiva o
   que não procede, aponta a pergunta suspeita) e três denúncias
   tiram o quiz do ar até um administrador decidir. A fila de
-  moderação traz a sugestão da IA e um recado pronto para o autor.
+  moderação traz a sugestão da IA e um recado pronto para o autor —
+  também quando o autor contesta uma recusa: a IA lê o que ele
+  escreveu e sugere aceitar, ou manter dizendo o que mudar. Um
+  quiz que só envelheceu ("Seleção brasileira de hoje", feito em 2024)
+  não tem o gabarito mudado: a IA propõe datar o título, e o
+  administrador renomeia e devolve ao catálogo. E, para não
+  acontecer de novo, título ou descrição com "hoje", "atual" ou
+  "agora" não vão ao catálogo: o editor avisa e sugere uma data.
 - **Notificações.** O autor fica sabendo, pelo sininho, quando o quiz
   é publicado, recusado, tirado do ar ou devolvido, e pode corrigir
   e mandar de novo ou contestar a decisão. Um quiz devolvido para
@@ -81,10 +95,14 @@ ela moderar denúncias: `npm run admin -- demo@quiz.dev`.
 
 O `semear:catalogo` também cria jogadores (`jogador1@quiz.dev` a
 `jogador30@quiz.dev`, com a mesma senha) e deixa a fila de moderação
-com um exemplo de cada caso: um quiz que a IA mandou para revisão
+com um exemplo em cada aba: um quiz que a IA mandou para revisão
 (da Lara, `jogador15`), um tirado do ar por três denúncias (do
-Bruno, `jogador20`) e um no ar com uma denúncia que procede. Entrar
-com esses autores mostra as notificações do outro lado.
+Bruno, `jogador20`), uma pergunta ambígua em que a recusa perguntou
+ao autor o que ele quis dizer e ele respondeu contestando (do Enzo,
+`jogador16`) e um no ar com uma denúncia que procede. Entrar com
+esses autores mostra as notificações do outro lado. Para refazer só
+esses exemplos, sem mexer no resto do catálogo:
+`npm run semear:fila`.
 
 ### Configurar uma IA (opcional)
 
@@ -348,7 +366,7 @@ apresentar e denunciar exigem o cookie de sessão.
 | `GET` | `/api/salas/:codigo` | Pública: confere se a sala existe |
 | `GET` | `/api/ranking/hoje`, `/semana`, `/sempre` | Os dez que mais pontuaram no período |
 | `GET` | `/api/moderacao/fila` | O que espera decisão do administrador |
-| `POST` | `/api/moderacao/:id` | O administrador aprova ou recusa |
+| `POST` | `/api/moderacao/:id` | O administrador aprova ou recusa (ao aprovar, pode renomear: `titulo`) |
 | `GET` | `/health` | Estado da API, do banco e do Redis |
 
 ## Telas
@@ -437,8 +455,9 @@ lá, nunca no repositório.
 | 3 | a partida: pergunta, cronômetro autoritativo, respostas, placar | **pronta** |
 | 4 | pub/sub entre instâncias, reconexão de quem cai | **pronta** · falta retomar partida após restart do servidor |
 | 5 | catálogo, geração e moderação por IA, capas, denúncias | **pronta** |
-| 6 | ranking, perfil, histórico, pódio, QR, recuperação de senha | **pronta** |
-| 7 | envio de e-mail de verdade, relatório pós-partida para o apresentador | a seguir |
+| 6 | ranking, perfil, histórico, pódio, QR, recuperação de senha, autor anônimo | **pronta** |
+| 7 | triagem das denúncias pela IA, fila de moderação com sugestão e recado, notificações, contestar uma recusa, modo correção | **pronta** |
+| 8 | envio de e-mail de verdade (e com ele a confirmação do e-mail), relatório pós-partida para o apresentador | a seguir |
 
 ## Estrutura
 

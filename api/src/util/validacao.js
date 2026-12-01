@@ -187,6 +187,47 @@ export function validarTitulo(titulo) {
   return null;
 }
 
+// ------------------------------------------------------------
+// Palavras que fazem um quiz envelhecer
+//
+// "Seleção brasileira de hoje", feito em 2024, estava certo em 2024
+// e errado em 2025 — sem ninguém ter mudado nada. No catálogo o quiz
+// fica anos; "hoje", "atual" e "agora" no título ou na descrição
+// mudam de sentido sozinhos. Para ir ao catálogo, o autor troca por
+// uma data ("Seleção brasileira em 2026").
+//
+// Lista curta e de propósito: é uma trava, não a moderação. O que
+// escapar dela a denúncia e a IA pegam (e aí a saída é datar o
+// título pela fila). A mesma lista está em web/editor.html, que
+// avisa enquanto a pessoa digita.
+// ------------------------------------------------------------
+
+const TERMOS_QUE_ENVELHECEM =
+  /\b(hoje|atual|atuais|atualmente|agora|(?:neste|deste|este|esse|nesse) ano|do momento)\b/;
+
+/** O termo que envelhece encontrado no texto (sem acento), ou null. */
+export function termoQueEnvelhece(texto) {
+  if (typeof texto !== "string") return null;
+  const simples = texto.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  return simples.match(TERMOS_QUE_ENVELHECEM)?.[1] ?? null;
+}
+
+/**
+ * A mensagem de erro se o título ou a descrição tem um termo que
+ * envelhece; senão, null.
+ */
+export function erroTermoQueEnvelhece({ titulo, descricao }, ano = new Date().getFullYear()) {
+  const campos = [["O título", titulo], ["A descrição", descricao]];
+  for (const [campo, texto] of campos) {
+    const termo = termoQueEnvelhece(texto);
+    if (termo) {
+      return `${campo} diz “${termo}”, e isso envelhece: daqui a um ano, quem jogar vai entender outra coisa. ` +
+        `Troque por uma data — por exemplo, “em ${ano}”.`;
+    }
+  }
+  return null;
+}
+
 // Menos de 2 alternativas não é pergunta, é afirmação. Mais de 6
 // não cabe na tela de um celular, que é por onde as pessoas jogam.
 const MIN_ALTERNATIVAS = 2;

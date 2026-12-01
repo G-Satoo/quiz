@@ -38,7 +38,7 @@ import {
   analisarComIA,
   carregarParaModeracao,
   marcarEditado,
-  registrarDenuncia, triarEmSegundoPlano } from "../servicos/moderacao.js";
+  registrarDenuncia, triarEmSegundoPlano, analisarContestacaoEmSegundoPlano } from "../servicos/moderacao.js";
 import {
   lerInteiro,
   validarTitulo,
@@ -48,6 +48,7 @@ import {
   validarTema,
   validarPerguntas,
   validarDenuncia,
+  erroTermoQueEnvelhece,
   MIN_PERGUNTAS
 } from "../util/validacao.js";
 
@@ -723,13 +724,15 @@ router.post(
         return res.status(409).json({ erro: "Só dá para contestar um quiz recusado" });
       }
 
-      const { rowCount } = await cliente.query(
-        `INSERT INTO contestacoes (quiz_id, usuario_id, versao, mensagem, motivo_recusa)
-         VALUES ($1, $2, $3, $4, $5)
-         ON CONFLICT (quiz_id, versao) DO NOTHING`,
+      // 'pendente': a IA vai ler e sugerir a resposta (migração 032).
+      const { rows: criada } = await cliente.query(
+        `INSERT INTO contestacoes (quiz_id, usuario_id, versao, mensagem, motivo_recusa, analise)
+         VALUES ($1, $2, $3, $4, $5, 'pendente')
+         ON CONFLICT (quiz_id, versao) DO NOTHING
+         RETURNING id`,
         [id, req.usuarioId, quiz.versao, mensagem, quiz.moderacao_motivo]
       );
-      if (rowCount === 0) {
+      if (criada.length === 0) {
         await cliente.query("ROLLBACK");
         return res.status(409).json({
           erro: "Você já contestou esta decisão. Para tentar de novo, mude o quiz e envie para publicar."
@@ -748,6 +751,10 @@ router.post(
 
       await cliente.query("COMMIT");
       res.status(201).json({ quiz: { id, situacao: "revisao" } });
+
+      // Depois da resposta: o autor não espera a IA ler. A função
+      // cuida dos próprios erros.
+      analisarContestacaoEmSegundoPlano(criada[0].id);
     } catch (erro) {
       await cliente.query("ROLLBACK");
       next(erro);
@@ -904,6 +911,21 @@ router.post(
         return res.status(400).json({
           erro: `O quiz precisa de pelo menos ${MIN_PERGUNTAS} perguntas ativas para ir ao catálogo.`
         });
+      }
+
+      // "de hoje", "atual"... envelhecem no catálogo. Antes da IA:
+      // não gasta cota com o que nem pode entrar.
+      const envelhece = erroTermoQueEnvelhece(quiz);
+      if (envelhece) {
+        // Em correção o título não muda pelo editor: o caminho é
+        // contestar e o moderador renomear.
+        if (await estaEmCorrecao(pool, id)) {
+          return res.status(400).json({
+            erro: `${envelhece} Como este quiz está em correção, o título e a descrição não mudam por aqui: ` +
+              "conteste a decisão e peça ao moderador para trocar."
+          });
+        }
+        return res.status(400).json({ erro: envelhece });
       }
 
       let resultado;

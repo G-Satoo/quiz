@@ -1785,7 +1785,8 @@ button.bloqueada { border-color: rgba(242, 163, 60, 0.5); color: var(--alerta); 
 .perguntas-moderacao ul li { overflow-wrap: anywhere; }
 .perguntas-moderacao .certa { color: var(--sucesso); }
 
-.acoes-moderacao textarea {
+.acoes-moderacao textarea,
+.acoes-moderacao .campo-titulo-moderacao {
   width: 100%;
   padding: 10px 12px;
   margin-bottom: 10px;
@@ -3813,3 +3814,6 @@ a.card-jogador:hover .nome-jogador { text-decoration: underline; }
 .espaco-ajuste { flex: 1; }
 .janela-ajustar-capa { width: min(460px, calc(100vw - 32px)); }
 .janela-ajustar-capa .botoes-confirmar button { white-space: nowrap; }
+
+/* Editor: "hoje", "atual"... no título ou na descrição. */
+.aviso-envelhece { margin: 6px 0 12px; font-size: 13px; color: var(--alerta, #f5c518); }

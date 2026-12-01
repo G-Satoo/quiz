@@ -5,8 +5,12 @@
 //   npm run capturas         (noutro)
 //
 // Joga uma partida curta de verdade no site local, com a conta de
-// demonstração apresentando e um jogador anônimo, e fotografa cada
-// momento. Rode de novo quando as telas mudarem.
+// demonstração apresentando e três jogadores sem conta, e fotografa
+// cada momento. Depois abre a fila de moderação, devolve ao catálogo
+// (com o título datado que a IA sugeriu) o quiz que as denúncias
+// tiraram do ar e mostra as notificações do autor. Rode de novo
+// quando as telas mudarem — de preferência num banco recém-semeado,
+// porque a decisão muda a fila.
 // ============================================================
 
 import { mkdir } from "node:fs/promises";
@@ -40,8 +44,18 @@ try {
   const login = await contextoTelao.request.post(`${BASE}/api/sessoes`, { data: DEMO });
   if (!login.ok()) throw new Error("Não consegui entrar com a conta demo. Rodou `npm run semear`?");
 
-  const { quizzes } = await (await contextoTelao.request.get(`${BASE}/api/quizzes`)).json();
-  const quiz = quizzes.find((q) => q.perguntas >= 10 && q.imagem_url) ?? quizzes.find((q) => q.perguntas >= 10);
+  // Um quiz DA demo (?meus=1): só o dono vê o gabarito, que a
+  // partida abaixo usa. No catálogo semeado, os outros são de outras contas.
+  const { quizzes } = await (await contextoTelao.request.get(`${BASE}/api/quizzes?meus=1`)).json();
+  const prontos = quizzes.filter((q) => q.perguntas >= 10 && q.situacao === "publicado");
+  const quiz = prontos.find((q) => q.imagem_url) ?? prontos[0];
+  if (!quiz) throw new Error("A conta demo não tem quiz publicado com 10 perguntas. Rodou `npm run semear:catalogo`?");
+
+  // O gabarito (o dono vê qual é a correta): enunciado -> resposta.
+  const { quiz: completo } = await (await contextoTelao.request.get(`${BASE}/api/quizzes/${quiz.id}`)).json();
+  const gabarito = new Map(
+    completo.perguntas.map((p) => [p.enunciado.trim(), p.alternativas.find((a) => a.correta)?.texto])
+  );
 
   const telao = await contextoTelao.newPage();
 
@@ -72,6 +86,7 @@ try {
   }
 
   await telao.locator("#lista li").nth(2).waitFor();
+  await telao.waitForTimeout(800); // os nomes entram com animação
   await foto(telao, "sala-de-espera.png");
 
   await telao.locator("#botao-comecar").click();
@@ -80,15 +95,25 @@ try {
     await jogadores[0].locator("#posicao", { hasText: `Pergunta ${i + 1} de` }).waitFor();
 
     if (i === 0) {
+      // O mouse ficou onde estava o botão "Entrar", em cima de uma
+      // alternativa: tirado de lá, nenhuma aparece destacada.
+      await jogadores[0].mouse.move(0, 0);
       await foto(jogadores[0], "celular-pergunta.png");
       await foto(telao, "telao-pergunta.png");
     }
 
-    // Cada um responde uma alternativa diferente, em tempos
-    // diferentes: o placar fica com cara de partida de verdade.
+    // A Ana sempre acerta (a foto do celular é a dela: "Acertou",
+    // com pontos); os outros respondem alternativas diferentes, em
+    // tempos diferentes, e o placar fica com cara de partida de verdade.
     for (const [n, pagina] of jogadores.entries()) {
       await pagina.waitForTimeout(250 * n);
-      await pagina.locator("#alternativas li").nth((i + n) % 2 === 0 ? 0 : n % 3).click();
+      if (n === 0) {
+        const enunciado = (await pagina.locator("#enunciado").textContent()).trim();
+        const certa = gabarito.get(enunciado);
+        await pagina.locator("#alternativas li", { hasText: certa }).first().click();
+      } else {
+        await pagina.locator("#alternativas li").nth((i + n) % 2 === 0 ? 0 : n % 3).click();
+      }
     }
 
     await telao.locator("#tela-resultado").waitFor();
@@ -101,6 +126,59 @@ try {
   await telao.locator("#tela-fim").waitFor();
   await telao.waitForTimeout(2600); // o pódio sobe um degrau de cada vez
   await foto(telao, "podio.png");
+
+  // ----- A fila de moderação, como administrador -----
+  // Precisa do `npm run semear:catalogo` (que deixa um exemplo em
+  // cada aba) e da conta demo como administradora
+  // (`npm run admin -- demo@quiz.dev`). A foto é a do quiz tirado do
+  // ar por denúncias: mostra a triagem e a sugestão da IA.
+  const fila = await contextoTelao.request.get(`${BASE}/api/moderacao/fila`);
+  const tirado = fila.ok()
+    ? (await fila.json()).fila.find((q) => q.moderacao_por === "denuncias")
+    : null;
+
+  if (!tirado) {
+    console.log("Sem quiz tirado do ar na fila (rode num banco recém-semeado, com a demo administradora): pulei moderação e notificações.");
+  } else {
+    const admin = await contextoTelao.newPage();
+    await admin.setViewportSize({ width: 1280, height: 900 });
+    await admin.goto(`${BASE}/index.html?moderacao=1`);
+    await admin.locator(".janela-moderacao .item-fila").first().waitFor();
+    await admin.locator('.aba-fila[data-grupo="tirados"]').click();
+    // Aberto direto: um clique no resumo fecharia o item se a janela
+    // já tivesse aberto ele sozinha.
+    await admin.locator('.lista-moderacao[data-grupo="tirados"] .item-fila').first()
+      .evaluate((item) => { item.open = true; });
+    await admin.waitForTimeout(500);
+    await foto(admin, "moderacao.png");
+
+    // ----- O outro lado: o autor recebe a decisão -----
+    // O moderador segue a sugestão da IA: o quiz só envelheceu, então
+    // volta ao catálogo com o título datado e o recado que ela
+    // escreveu. O autor (Bruno, jogador20 no semear:catalogo) abre as
+    // notificações.
+    const decisao = await contextoTelao.request.post(`${BASE}/api/moderacao/${tirado.id}`, {
+      data: {
+        decisao: "publicar",
+        versao: tirado.versao,
+        ...(tirado.titulo_sugerido ? { titulo: tirado.titulo_sugerido } : {}),
+        ...(tirado.recado ? { motivo: tirado.recado } : {})
+      }
+    });
+    if (!decisao.ok()) throw new Error(`Não consegui decidir o quiz da fila: ${await decisao.text()}`);
+
+    const contextoAutor = await navegador.newContext({ viewport: { width: 1280, height: 540 } });
+    const entrouAutor = await contextoAutor.request.post(`${BASE}/api/sessoes`, {
+      data: { email: "jogador20@quiz.dev", senha: DEMO.senha }
+    });
+    if (!entrouAutor.ok()) throw new Error("Não consegui entrar como jogador20. Rodou `npm run semear:catalogo`?");
+
+    const autor = await contextoAutor.newPage();
+    await autor.goto(`${BASE}/notificacoes.html`);
+    await autor.locator(".lista-notificacoes .notificacao").first().waitFor();
+    await autor.waitForTimeout(500);
+    await foto(autor, "notificacoes.png");
+  }
 
   console.log(`Capturas em ${PASTA}`);
 } finally {

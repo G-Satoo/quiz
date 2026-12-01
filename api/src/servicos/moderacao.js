@@ -19,7 +19,7 @@
 // ============================================================
 
 import { pool } from "../../db/pool.js";
-import { moderarQuiz, triarDenuncia, ErroIA } from "./ia.js";
+import { moderarQuiz, sugerirRespostaContestacao, triarDenuncia, ErroIA } from "./ia.js";
 import { notificar } from "./notificacoes.js";
 
 /**
@@ -49,7 +49,7 @@ const SITUACAO_POR_DECISAO = {
 export async function carregarParaModeracao(id) {
   const { rows } = await pool.query(
     `SELECT q.id, q.titulo, q.descricao, q.categoria, q.usuario_id,
-            q.situacao, q.versao,
+            q.situacao, q.versao, q.criado_em,
             c.tipo AS capa_tipo, c.bytes AS capa_bytes,
             (SELECT COUNT(*) FROM perguntas p
               WHERE p.quiz_id = q.id AND p.ativa)::int AS ativas,
@@ -193,6 +193,49 @@ export async function triar(quizId, { motivo, detalhe }) {
  * Devolve { registrada: false } se esta pessoa já tinha uma
  * denúncia aberta neste quiz; senão { registrada: true, id }.
  */
+/**
+ * A IA lê uma contestação e sugere ao administrador a resposta
+ * (migração 032). Em segundo plano: o autor não espera por ela.
+ * Falhou? A contestação fica "sem-ia" e o administrador decide
+ * sozinho, como antes.
+ */
+export async function analisarContestacaoEmSegundoPlano(contestacaoId) {
+  try {
+    const { rows } = await pool.query(
+      "SELECT quiz_id, mensagem, motivo_recusa FROM contestacoes WHERE id = $1",
+      [contestacaoId]
+    );
+    if (rows.length === 0) return null;
+    const { quiz_id: quizId, mensagem, motivo_recusa: motivoRecusa } = rows[0];
+
+    const quiz = await carregarParaModeracao(quizId);
+    let resposta = null;
+    if (quiz) {
+      try {
+        resposta = await sugerirRespostaContestacao(quiz, { mensagem, motivoRecusa });
+      } catch (erro) {
+        if (!(erro instanceof ErroIA)) throw erro;
+        console.log(`Contestação ${contestacaoId} sem IA (${erro.codigo}): o administrador decide sozinho.`);
+      }
+    }
+
+    await pool.query(
+      `UPDATE contestacoes
+          SET analise = $2, decisao_ia = $3, sugestao = $4, recado = $5
+        WHERE id = $1`,
+      [contestacaoId, resposta ? "pronta" : "sem-ia", resposta?.decisao ?? null,
+       resposta?.sugestao ?? null, resposta?.recado ?? null]
+    );
+    return resposta;
+  } catch (erro) {
+    console.error(`Leitura da contestação ${contestacaoId} falhou:`, erro.message);
+    await pool
+      .query("UPDATE contestacoes SET analise = 'sem-ia' WHERE id = $1 AND analise = 'pendente'", [contestacaoId])
+      .catch(() => {});
+    return null;
+  }
+}
+
 export async function registrarDenuncia({ quizId, usuarioId, motivo, detalhe }) {
   const { rows } = await pool.query(
     `INSERT INTO denuncias (quiz_id, usuario_id, motivo, detalhe, triagem)
@@ -230,10 +273,11 @@ export async function triarEmSegundoPlano(denunciaId) {
     await pool.query(
       `UPDATE denuncias
           SET triagem = $2, triagem_motivo = $3, sugestao = $4, perguntas_suspeitas = $5,
-              recado = $6, resolvida_em = CASE WHEN $7::bool THEN now() ELSE resolvida_em END
+              recado = $6, resolvida_em = CASE WHEN $7::bool THEN now() ELSE resolvida_em END,
+              titulo_sugerido = $8
         WHERE id = $1`,
       [denunciaId, triagem.veredito, triagem.motivo ?? null, triagem.sugestao ?? null,
-       triagem.perguntas ?? [], triagem.recado ?? null, arquivada]
+       triagem.perguntas ?? [], triagem.recado ?? null, arquivada, triagem.titulo ?? null]
     );
 
     if (arquivada) await devolverSeNaoHaMaisMotivo(quizId);

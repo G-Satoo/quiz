@@ -633,9 +633,17 @@ const ACESSOS = {
 // Casos que de fato chegam a um moderador (a IA recusa sozinha o
 // que é claramente impróprio; o que sobra é dúvida e denúncia):
 //
-//   aguardando  a IA não confirmou um fato recente e pediu um humano;
-//   tirados     três denúncias de resposta desatualizada tiraram do ar;
-//   no ar       uma denúncia que procede, o quiz segue no catálogo.
+//   aguardando   a IA não confirmou um fato recente e pediu um humano;
+//   tirados      três denúncias de "resposta desatualizada" tiraram do
+//                ar um quiz de 2024 que estava certo na época: a IA
+//                sugere datar o título, não mudar o gabarito;
+//   contestações uma pergunta ambígua (Everest ou Mauna Kea?): a IA
+//                recusou perguntando o que o autor quis dizer, e a
+//                contestação é a resposta dele;
+//   no ar        uma denúncia que procede, o quiz segue no catálogo.
+//
+// `npm run semear:fila` refaz só estes exemplos (e as notificações
+// deles), sem mexer no resto do catálogo.
 //
 // A leitura da IA (triagem, sugestão, recado ao autor) vem escrita
 // aqui, como se ela tivesse analisado: o semear roda sem IA.
@@ -667,7 +675,10 @@ const FILA_DEMO = [
     autor: 20, // Bruno
     titulo: "Seleção brasileira de hoje", categoria: "esportes",
     etiquetas: ["futebol", "seleção", "brasil"],
-    descricao: "Técnico, capitão e camisa 10: o que você sabe da seleção atual?",
+    descricao: "Técnico, capitão e camisa 10: o que você sabe da seleção?",
+    // Feito em 2024, antes da trava de "hoje" no envio (ela barra
+    // títulos assim hoje): o "de hoje" do título é que envelheceu.
+    criado: "2024-08-20",
     situacao: "revisao", moderacao_por: "denuncias",
     moderacao_motivo: "Denunciado por 3 pessoas. Fora do catálogo até um administrador revisar.",
     perguntas: [
@@ -686,11 +697,45 @@ const FILA_DEMO = [
       quem,
       detalhe: "A resposta do técnico está desatualizada: o Dorival saiu em 2025, hoje o técnico é o Carlo Ancelotti.",
       triagem: "duvida",
-      triagem_motivo: "A denúncia diz que o técnico mudou; é um fato que muda com o tempo e precisa ser conferido por um humano.",
-      sugestao: "Conferir quem é o técnico atual e, se mudou, pedir ao autor que atualize o gabarito da pergunta 1.",
-      recado: "Uma informação do seu quiz sobre o técnico da seleção pode estar desatualizada. Verifique a pergunta 1 e atualize o gabarito.",
+      triagem_motivo: "O técnico é um fato que muda com o tempo, e o quiz é de 2024: a resposta pode ter mudado depois. Um humano precisa conferir.",
+      sugestao: "Se o técnico mudou depois de 2024, o quiz não está errado, está datado: em vez de mudar o gabarito, renomear para “Seleção brasileira em 2024” e devolver ao catálogo.",
+      recado: "Seu quiz voltou ao catálogo como “Seleção brasileira em 2024”. As respostas valem para quando você o criou; o “de hoje” é que podia confundir quem joga agora.",
+      titulo: "Seleção brasileira em 2024",
       suspeitas: [1]
     }))
+  },
+  {
+    autor: 16, // Enzo
+    titulo: "Curiosidades do planeta", categoria: "geografia",
+    etiquetas: ["geografia", "curiosidades", "mundo"],
+    descricao: "Montanhas, rios, desertos e capitais: o planeta em dez perguntas.",
+    // A pergunta 4 tem duas leituras, e as duas respostas estão nas
+    // alternativas. A IA recusou PERGUNTANDO o que o autor quis
+    // dizer; a contestação é a resposta dele. O moderador decide
+    // lendo a explicação, sem precisar entender do assunto.
+    situacao: "revisao", moderacao_por: "contestacao",
+    moderacao_motivo: "A pergunta 4 tem duas respostas possíveis: medindo do nível do mar, a montanha mais alta é o Everest; da base ao topo, é o Mauna Kea, e as duas estão nas alternativas. O que você quis dizer?",
+    contestacao: "Quis dizer a altura a partir do nível do mar, que é como os livros e os mapas medem montanha. Aí é o Everest. Pus o Mauna Kea de propósito, como pegadinha para quem conhece a outra medida.",
+    // O que a IA sugere responder (migração 032): a explicação faz
+    // sentido, mas quem joga só vê a pergunta.
+    resposta: {
+      decisao: "manter",
+      sugestao: "Manter a recusa: a explicação faz sentido, mas quem joga só vê a pergunta, e as duas leituras continuam valendo. Pedir para escrever “medida a partir do nível do mar” na pergunta 4.",
+      recado: "Entendemos o que você quis dizer, mas quem joga só vê a pergunta. Escreva “medida a partir do nível do mar” no enunciado da pergunta 4 e envie de novo: aí o Everest fica sendo a única resposta certa."
+    },
+    suspeitas: [4],
+    perguntas: [
+      ["Qual é o menor país do mundo?", ["Vaticano", "Mônaco", "San Marino", "Liechtenstein"]],
+      ["Qual rio tem o maior volume de água do mundo?", ["Amazonas", "Nilo", "Yangtzé", "Mississippi"]],
+      ["Qual é o maior deserto quente do mundo?", ["Saara", "Kalahari", "Gobi", "Atacama"]],
+      ["Qual é a montanha mais alta do mundo?", ["Everest", "Mauna Kea", "K2", "Aconcágua"]],
+      ["Qual é a capital da Austrália?", ["Camberra", "Sydney", "Melbourne", "Perth"]],
+      ["Qual é o oceano mais profundo?", ["Pacífico", "Atlântico", "Índico", "Ártico"]],
+      ["Qual é o único país cortado pela linha do Equador e pelo Trópico de Capricórnio?", ["Brasil", "Equador", "Colômbia", "Peru"]],
+      ["Em que país fica a maior parte do deserto do Atacama?", ["Chile", "Peru", "Bolívia", "Argentina"]],
+      ["Qual é o maior país do mundo em área?", ["Rússia", "Canadá", "China", "Estados Unidos"]],
+      ["Qual continente tem mais países?", ["África", "Europa", "Ásia", "América"]]
+    ]
   },
   {
     autor: 18, // Davi
@@ -722,6 +767,17 @@ const FILA_DEMO = [
     }]
   }
 ];
+
+// Só a fila (npm run semear:fila): refaz os exemplos acima sem
+// apagar e recriar o catálogo inteiro.
+const SO_FILA = process.argv.includes("--fila");
+
+// Os títulos que um exemplo da fila pode ter: o original e o que a IA
+// sugere (se o administrador já tiver renomeado numa rodada anterior).
+const TITULOS_DA_FILA = FILA_DEMO.flatMap((q) => [
+  q.titulo,
+  ...(q.denuncias ?? []).map((d) => d.titulo).filter(Boolean)
+]);
 
 // ---------- Sorteio reprodutível ----------
 //
@@ -793,8 +849,9 @@ async function semear() {
   try {
     await cliente.query("BEGIN");
 
-    // 1. Fora o que não abre sala.
-    const { rowCount: removidos } = await cliente.query(
+    // 1. Fora o que não abre sala (não no modo só-fila: lá não se
+    // mexe em nada além dos exemplos).
+    const { rowCount: removidos } = SO_FILA ? { rowCount: 0 } : await cliente.query(
       `DELETE FROM quizzes q
         WHERE NOT EXISTS (
           SELECT 1 FROM perguntas p WHERE p.quiz_id = q.id AND p.ativa
@@ -839,7 +896,23 @@ async function semear() {
 
     // Rodar de novo não duplica: some a versão anterior de cada
     // quiz deste catálogo antes de criar a nova.
-    const titulos = [...CATALOGO, ...FILA_DEMO].map((q) => q.titulo);
+    if (SO_FILA) {
+      // Só os exemplos da fila, e as notificações deles.
+      await cliente.query(
+        "DELETE FROM notificacoes WHERE usuario_id = ANY($1) AND quiz_titulo = ANY($2)",
+        [contas, TITULOS_DA_FILA]
+      );
+      await cliente.query(
+        "DELETE FROM quizzes WHERE usuario_id = ANY($1) AND titulo = ANY($2)",
+        [contas, TITULOS_DA_FILA]
+      );
+      await criarFila(cliente, contas);
+      await cliente.query("COMMIT");
+      console.log(`Fila de moderação refeita: ${FILA_DEMO.length} exemplos, um em cada aba.`);
+      return;
+    }
+
+    const titulos = [...CATALOGO.map((q) => q.titulo), ...TITULOS_DA_FILA];
     await cliente.query(
       // usuario_id nulo: o quiz "sem autor" de uma rodada anterior.
       "DELETE FROM quizzes WHERE (usuario_id = ANY($1) OR usuario_id IS NULL) AND titulo = ANY($2)",
@@ -990,76 +1063,106 @@ async function semear() {
     );
 
     // 6c. A fila de moderação, com as notificações dos autores.
-    for (const exemplo of FILA_DEMO) {
-      const autor = contas[exemplo.autor - 1];
-      const { rows: [criado] } = await cliente.query(
-        `INSERT INTO quizzes (usuario_id, titulo, descricao, categoria, tema, etiquetas, situacao,
-                              moderacao_por, moderacao_motivo, moderacao_em, sugestao_ia, recado_ia,
-                              partidas)
-         VALUES ($1, $2, $3, $4, $2, $5, $6, $7, $8, now() - interval '5 hours', $9, $10, $11)
-         RETURNING id`,
-        [autor, exemplo.titulo, exemplo.descricao, exemplo.categoria, exemplo.etiquetas,
-         exemplo.situacao, exemplo.moderacao_por, exemplo.moderacao_motivo,
-         exemplo.sugestao ?? null, exemplo.recado ?? null,
-         exemplo.situacao === "publicado" || exemplo.moderacao_por === "denuncias" ? entre(20, 60) : 0]
-      );
-
-      const ids = [];
-      for (const [ordem, [enunciado, alternativas]] of exemplo.perguntas.entries()) {
-        const { rows: [pergunta] } = await cliente.query(
-          "INSERT INTO perguntas (quiz_id, ordem, enunciado, segundos) VALUES ($1, $2, $3, 20) RETURNING id",
-          [criado.id, ordem, enunciado]
-        );
-        ids.push(pergunta.id);
-        const correta = alternativas[0];
-        for (const [posicao, texto] of embaralhar(alternativas).entries()) {
-          await cliente.query(
-            "INSERT INTO alternativas (pergunta_id, ordem, texto, correta) VALUES ($1, $2, $3, $4)",
-            [pergunta.id, posicao, texto, texto === correta]
-          );
-        }
-      }
-      // A IA aponta pelo número da pergunta; o banco guarda o id.
-      const paraIds = (numeros = []) => numeros.map((n) => ids[n - 1]);
-
-      if (exemplo.suspeitas) {
-        await cliente.query("UPDATE quizzes SET perguntas_suspeitas = $2 WHERE id = $1",
-          [criado.id, paraIds(exemplo.suspeitas)]);
-      }
-
-      for (const d of exemplo.denuncias ?? []) {
-        await cliente.query(
-          `INSERT INTO denuncias (quiz_id, usuario_id, motivo, detalhe, triagem, triagem_motivo,
-                                  sugestao, recado, perguntas_suspeitas, criada_em)
-           VALUES ($1, $2, 'outro', $3, $4, $5, $6, $7, $8, now() - interval '3 hours')`,
-          [criado.id, contas[d.quem - 1], d.detalhe, d.triagem, d.triagem_motivo,
-           d.sugestao, d.recado, paraIds(d.suspeitas)]
-        );
-      }
-
-      const tipo = exemplo.moderacao_por === "denuncias" ? "tirado-do-ar"
-        : exemplo.situacao === "revisao" ? "em-revisao" : null;
-      if (tipo) {
-        await cliente.query(
-          `INSERT INTO notificacoes (usuario_id, quiz_id, quiz_titulo, tipo, mensagem, criada_em)
-           VALUES ($1, $2, $3, $4, $5, now() - interval '5 hours')`,
-          [autor, criado.id, exemplo.titulo, tipo, exemplo.moderacao_motivo]
-        );
-      }
-    }
+    await criarFila(cliente, contas);
 
     await cliente.query("COMMIT");
 
     console.log(`${capas} capa(s) ilustrada(s) aplicada(s).`);
     console.log(`Removidos ${removidos} quiz(zes) sem pergunta.`);
     console.log(`Criados ${CATALOGO.length} quizzes, de autores variados.`);
-    console.log(`Fila de moderação: ${FILA_DEMO.length} exemplos (aguardando, tirado do ar, no ar com denúncia).`);
+    console.log(`Fila de moderação: ${FILA_DEMO.length} exemplos, um em cada aba.`);
     console.log(`Conta de demonstração: ${EMAIL} (senha: ${SENHA}).`);
   } catch (erro) {
     await cliente.query("ROLLBACK");
     throw erro;
   } finally {
     cliente.release();
+  }
+}
+
+/**
+ * Os exemplos da fila de moderação (FILA_DEMO), com perguntas,
+ * denúncias, contestação e as notificações que o autor teria recebido.
+ */
+async function criarFila(cliente, contas) {
+  for (const exemplo of FILA_DEMO) {
+    const autor = contas[exemplo.autor - 1];
+    const { rows: [criado] } = await cliente.query(
+      `INSERT INTO quizzes (usuario_id, titulo, descricao, categoria, tema, etiquetas, situacao,
+                            moderacao_por, moderacao_motivo, moderacao_em, sugestao_ia, recado_ia,
+                            partidas, criado_em)
+       VALUES ($1, $2, $3, $4, $2, $5, $6, $7, $8, now() - interval '5 hours', $9, $10, $11,
+               COALESCE($12::timestamptz, now()))
+       RETURNING id`,
+      [autor, exemplo.titulo, exemplo.descricao, exemplo.categoria, exemplo.etiquetas,
+       exemplo.situacao, exemplo.moderacao_por, exemplo.moderacao_motivo,
+       exemplo.sugestao ?? null, exemplo.recado ?? null,
+       exemplo.situacao === "publicado" || exemplo.moderacao_por === "denuncias" ? entre(20, 60) : 0,
+       exemplo.criado ?? null]
+    );
+
+    const ids = [];
+    for (const [ordem, [enunciado, alternativas]] of exemplo.perguntas.entries()) {
+      const { rows: [pergunta] } = await cliente.query(
+        "INSERT INTO perguntas (quiz_id, ordem, enunciado, segundos) VALUES ($1, $2, $3, 20) RETURNING id",
+        [criado.id, ordem, enunciado]
+      );
+      ids.push(pergunta.id);
+      const correta = alternativas[0];
+      for (const [posicao, texto] of embaralhar(alternativas).entries()) {
+        await cliente.query(
+          "INSERT INTO alternativas (pergunta_id, ordem, texto, correta) VALUES ($1, $2, $3, $4)",
+          [pergunta.id, posicao, texto, texto === correta]
+        );
+      }
+    }
+    // A IA aponta pelo número da pergunta; o banco guarda o id.
+    const paraIds = (numeros = []) => numeros.map((n) => ids[n - 1]);
+
+    if (exemplo.suspeitas) {
+      await cliente.query("UPDATE quizzes SET perguntas_suspeitas = $2 WHERE id = $1",
+        [criado.id, paraIds(exemplo.suspeitas)]);
+    }
+
+    for (const d of exemplo.denuncias ?? []) {
+      await cliente.query(
+        `INSERT INTO denuncias (quiz_id, usuario_id, motivo, detalhe, triagem, triagem_motivo,
+                                sugestao, recado, perguntas_suspeitas, titulo_sugerido, criada_em)
+         VALUES ($1, $2, 'outro', $3, $4, $5, $6, $7, $8, $9, now() - interval '3 hours')`,
+        [criado.id, contas[d.quem - 1], d.detalhe, d.triagem, d.triagem_motivo,
+         d.sugestao, d.recado, paraIds(d.suspeitas), d.titulo ?? null]
+      );
+    }
+
+    // A contestação: a recusa (já lida, ele respondeu a ela) e o
+    // pedido do autor, que espera o moderador.
+    if (exemplo.contestacao) {
+      await cliente.query(
+        `INSERT INTO contestacoes (quiz_id, usuario_id, versao, mensagem, motivo_recusa, criada_em,
+                                  analise, decisao_ia, sugestao, recado)
+         VALUES ($1, $2, 0, $3, $4, now() - interval '1 day', $5, $6, $7, $8)`,
+        [criado.id, autor, exemplo.contestacao, exemplo.moderacao_motivo,
+         exemplo.resposta ? "pronta" : "sem-ia", exemplo.resposta?.decisao ?? null,
+         exemplo.resposta?.sugestao ?? null, exemplo.resposta?.recado ?? null]
+      );
+      await cliente.query(
+        `INSERT INTO notificacoes (usuario_id, quiz_id, quiz_titulo, tipo, mensagem, criada_em, lida_em)
+         VALUES ($1, $2, $3, 'recusado', $4, now() - interval '2 days', now() - interval '1 day'),
+                ($1, $2, $3, 'contestacao-enviada', $5, now() - interval '1 day', now() - interval '1 day')`,
+        [autor, criado.id, exemplo.titulo, exemplo.moderacao_motivo, exemplo.contestacao]
+      );
+      continue;
+    }
+
+    const tipo = exemplo.moderacao_por === "denuncias" ? "tirado-do-ar"
+      : exemplo.situacao === "revisao" ? "em-revisao" : null;
+    if (tipo) {
+      await cliente.query(
+        `INSERT INTO notificacoes (usuario_id, quiz_id, quiz_titulo, tipo, mensagem, criada_em)
+         VALUES ($1, $2, $3, $4, $5, now() - interval '5 hours')`,
+        [autor, criado.id, exemplo.titulo, tipo, exemplo.moderacao_motivo]
+      );
+    }
   }
 }
 

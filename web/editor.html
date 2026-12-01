@@ -56,6 +56,7 @@
     <div class="cartao" style="margin-bottom:26px">
       <label for="titulo">Título do quiz</label>
       <input id="titulo" maxlength="140" placeholder="Ex.: Conhecimentos gerais" required>
+      <p id="aviso-envelhece" class="aviso-envelhece escondido" role="status"></p>
 
       <!--
         A capa é ENVIADA, não colada como endereço. Imagem que mora
@@ -732,6 +733,31 @@ function aplicarCorrecao() {
   $("botao-ajustar-capa").classList.add("escondido");
 }
 
+// "de hoje", "atual"... envelhecem no catálogo, e o servidor não
+// deixa enviar assim (a mesma lista de api/src/util/validacao.js).
+// Aqui é só aviso, enquanto a pessoa digita: um rascunho pode ter.
+const TERMOS_QUE_ENVELHECEM =
+  /\b(hoje|atual|atuais|atualmente|agora|(?:neste|deste|este|esse|nesse) ano|do momento)\b/;
+
+function avisarTermoQueEnvelhece() {
+  const simples = (texto) => texto.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  const achado = [["no título", $("titulo").value], ["na descrição", $("descricao").value]]
+    .map(([campo, texto]) => [campo, simples(texto).match(TERMOS_QUE_ENVELHECEM)?.[1]])
+    .find(([, termo]) => termo);
+
+  const aviso = $("aviso-envelhece");
+  if (!achado) {
+    aviso.classList.add("escondido");
+    return;
+  }
+  const [campo, termo] = achado;
+  aviso.textContent = `“${termo}” ${campo} envelhece: daqui a um ano, quem jogar vai entender outra coisa. ` +
+    `Para ir ao catálogo, troque por uma data (“em ${new Date().getFullYear()}”).`;
+  aviso.classList.remove("escondido");
+}
+$("titulo").addEventListener("input", avisarTermoQueEnvelhece);
+$("descricao").addEventListener("input", avisarTermoQueEnvelhece);
+
 function limparErro() {
   $("erro").classList.add("escondido");
 }
@@ -822,6 +848,7 @@ if (quizId) {
 
     $("titulo").value = quiz.titulo;
     $("descricao").value = quiz.descricao ?? "";
+    avisarTermoQueEnvelhece();
     mostrarCategoria(quiz.categoria ?? "geral", quiz.etiquetas ?? []);
     mostrarPrevia(quiz.imagem_url ?? null);
     if (quiz.imagem_credito) $("credito-capa").textContent = `Imagem: ${quiz.imagem_credito}`;
@@ -1320,7 +1347,10 @@ $("botao-gerar").addEventListener("click", async () => {
 
     desenhar();
 
-    if (!$("titulo").value.trim()) $("titulo").value = tema;
+    if (!$("titulo").value.trim()) {
+      $("titulo").value = tema;
+      avisarTermoQueEnvelhece();
+    }
 
     // Só preenche o símbolo se você ainda não escolheu um —
     // sugestão não sobrescreve decisão.

@@ -12,7 +12,7 @@ import { Router } from "express";
 
 import { pool } from "../../db/pool.js";
 import { exigirAdmin, exigirLogin } from "../middlewares/autenticacao.js";
-import { lerInteiro, MIN_PERGUNTAS } from "../util/validacao.js";
+import { erroTermoQueEnvelhece, lerInteiro, MIN_PERGUNTAS, validarTitulo } from "../util/validacao.js";
 import { notificar } from "../servicos/notificacoes.js";
 
 const router = Router();
@@ -43,6 +43,11 @@ router.get("/fila", async (req, res, next) => {
               -- publicação, se foi ela que mandou para cá; senão, a da
               -- denúncia aberta mais recente que trouxe uma.
               COALESCE(
+                -- Numa contestação, a resposta que a IA sugere (migração 032).
+                CASE WHEN q.moderacao_por = 'contestacao' THEN
+                  (SELECT c.sugestao FROM contestacoes c
+                    WHERE c.quiz_id = q.id AND c.resolvida_em IS NULL
+                    ORDER BY c.criada_em DESC LIMIT 1) END,
                 CASE WHEN q.situacao = 'revisao' AND q.moderacao_por = 'ia' THEN q.sugestao_ia END,
                 (SELECT d.sugestao FROM denuncias d
                   WHERE d.quiz_id = q.id AND d.resolvida_em IS NULL AND d.sugestao IS NOT NULL
@@ -51,14 +56,24 @@ router.get("/fila", async (req, res, next) => {
               -- O recado ao autor que a IA escreveu, da mesma fonte da
               -- sugestão: a tela já preenche o motivo com ele.
               COALESCE(
+                CASE WHEN q.moderacao_por = 'contestacao' THEN
+                  (SELECT c.recado FROM contestacoes c
+                    WHERE c.quiz_id = q.id AND c.resolvida_em IS NULL
+                    ORDER BY c.criada_em DESC LIMIT 1) END,
                 CASE WHEN q.situacao = 'revisao' AND q.moderacao_por = 'ia' THEN q.recado_ia END,
                 (SELECT d.recado FROM denuncias d
                   WHERE d.quiz_id = q.id AND d.resolvida_em IS NULL AND d.recado IS NOT NULL
                   ORDER BY d.criada_em DESC LIMIT 1)
               ) AS recado,
+              -- O título que a IA propõe quando o quiz só envelheceu
+              -- ("de hoje" -> "em 2024"): a tela preenche o campo com ele.
+              (SELECT d.titulo_sugerido FROM denuncias d
+                WHERE d.quiz_id = q.id AND d.resolvida_em IS NULL AND d.titulo_sugerido IS NOT NULL
+                ORDER BY d.criada_em DESC LIMIT 1) AS titulo_sugerido,
               -- O autor contestou a recusa: o que ele disse e a que respondia.
               (SELECT json_build_object('mensagem', c.mensagem, 'motivo_recusa', c.motivo_recusa,
-                                        'criada_em', c.criada_em)
+                                        'criada_em', c.criada_em, 'analise', c.analise,
+                                        'decisao_ia', c.decisao_ia)
                  FROM contestacoes c
                 WHERE c.quiz_id = q.id AND c.resolvida_em IS NULL
                 ORDER BY c.criada_em DESC LIMIT 1) AS contestacao,
@@ -103,7 +118,13 @@ router.get("/fila", async (req, res, next) => {
 
 /**
  * POST /api/moderacao/:id
- * body: { decisao: "publicar" | "recusar", motivo?, versao }
+ * body: { decisao: "publicar" | "recusar", motivo?, versao, titulo? }
+ *
+ * `titulo` (só ao publicar): renomeia o quiz. É o caminho para um
+ * quiz que envelheceu — "Seleção brasileira de hoje" vira "Seleção
+ * brasileira em 2024" e volta ao catálogo como está, sem mudar
+ * resposta nenhuma. Quem renomeia é o administrador: o autor, no
+ * modo correção, não mexe no título.
  *
  * Decide e encerra as denúncias abertas do quiz.
  *
@@ -120,6 +141,14 @@ router.post("/:id", async (req, res, next) => {
 
   if (!["publicar", "recusar"].includes(decisao)) {
     return res.status(400).json({ erro: "Decisão inválida" });
+  }
+
+  // Renomear só ao publicar: recusado, o quiz nem está no catálogo.
+  const titulo = decisao === "publicar" && req.body?.titulo !== undefined ? req.body.titulo : undefined;
+  if (titulo !== undefined) {
+    // Renomear é justamente para tirar o "de hoje": não pode pôr outro.
+    const erroTitulo = validarTitulo(titulo) ?? erroTermoQueEnvelhece({ titulo });
+    if (erroTitulo) return res.status(400).json({ erro: erroTitulo });
   }
   if (versao === null) return res.status(400).json({ erro: "Informe a versão que você revisou" });
 
@@ -151,22 +180,32 @@ router.post("/:id", async (req, res, next) => {
 
     // Como estava antes: decide qual notificação o autor recebe.
     const { rows: antes } = await cliente.query(
-      "SELECT situacao, moderacao_por FROM quizzes WHERE id = $1 FOR UPDATE",
+      "SELECT situacao, moderacao_por, titulo FROM quizzes WHERE id = $1 FOR UPDATE",
       [id]
     );
+
+    // Renomeou de verdade? (o mesmo título não conta)
+    const novoTitulo = titulo !== undefined && antes[0] && titulo.trim() !== antes[0].titulo
+      ? titulo.trim()
+      : null;
+    const padrao = novoTitulo
+      ? `Voltou ao catálogo com o título “${novoTitulo}”.`
+      : "Aprovado por um administrador.";
 
     const { rowCount } = await cliente.query(
       `UPDATE quizzes
           SET situacao = $1,
               moderacao_motivo = $2,
               moderacao_por = 'admin',
-              moderacao_em = now()
+              moderacao_em = now(),
+              titulo = COALESCE($5, titulo)
         WHERE id = $3 AND versao = $4`,
       [
         decisao === "publicar" ? "publicado" : "recusado",
-        decisao === "publicar" ? texto || "Aprovado por um administrador." : texto,
+        decisao === "publicar" ? texto || padrao : texto,
         id,
-        versao
+        versao,
+        novoTitulo
       ]
     );
 
@@ -202,10 +241,20 @@ router.post("/:id", async (req, res, next) => {
       : estava.situacao === "publicado" ? (texto ? "aviso" : null) // "manter no ar": só se houver recado
       : estava.moderacao_por === "denuncias" ? "devolvido"
       : "publicado";
-    if (tipo) await notificar(cliente, { quizId: id, tipo, mensagem: texto || null });
+    // Renomeado: o autor fica sabendo mesmo sem recado (e mesmo que o
+    // quiz já estivesse no ar).
+    const mensagem = texto || (novoTitulo ? padrao : null);
+    const tipoFinal = tipo ?? (novoTitulo ? "aviso" : null);
+    if (tipoFinal) await notificar(cliente, { quizId: id, tipo: tipoFinal, mensagem });
 
     await cliente.query("COMMIT");
-    res.json({ quiz: { id, situacao: decisao === "publicar" ? "publicado" : "recusado" } });
+    res.json({
+      quiz: {
+        id,
+        situacao: decisao === "publicar" ? "publicado" : "recusado",
+        ...(novoTitulo ? { titulo: novoTitulo } : {})
+      }
+    });
   } catch (erro) {
     await cliente.query("ROLLBACK");
     next(erro);
