@@ -34,9 +34,21 @@
           </div>
           <p class="entrando-como escondido" id="entrando-como"></p>
 
+          <!-- Sala privada: a senha que o organizador passou. Aparece
+               quando o código é de uma sala privada. -->
+          <div id="bloco-senha" class="escondido">
+            <label for="senha">Senha da sala</label>
+            <input id="senha" type="password" maxlength="40" autocomplete="off">
+          </div>
+
           <button type="submit" class="largo" id="botao">Entrar</button>
         </form>
       </div>
+
+      <!-- Sem código na mão: as salas abertas, no catálogo. -->
+      <p class="sem-codigo escondido" id="sem-codigo">
+        Sem código? <a href="index.html#salas">Veja as salas abertas</a> e escolha uma.
+      </p>
 
       <p class="rodape-voltar">
         <a href="index.html" class="botao-voltar"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg><span>Ver o catálogo de quizzes</span></a>
@@ -51,7 +63,7 @@
       <div class="cartao">
         <h2 style="margin-top:0">Na sala agora</h2>
         <div class="contagem"><strong id="total">0</strong> pessoa(s)</div>
-        <ul class="jogadores" id="lista"></ul>
+        <ul class="quem-joga quem-joga-espera" id="lista"></ul>
         <p class="instrucao" style="margin-top:22px">
           Aguardando o apresentador começar.
         </p>
@@ -69,23 +81,38 @@
       <ul class="alternativas escolhiveis" id="alternativas"></ul>
 
       <div id="aguardando" class="aviso escondido" style="margin-top:18px">
-        Resposta enviada. Aguardando os outros…
+        Resposta enviada. Dá para trocar até o tempo acabar.
+      </div>
+      <!-- Chegou no meio desta pergunta: assiste, e joga a próxima. -->
+      <div id="assistindo" class="aviso escondido" style="margin-top:18px">
+        Você chegou no meio desta pergunta: assista a esta, e a próxima é sua.
+      </div>
+
+      <!-- Quem está jogando junto: sem isto, parecia jogar sozinho. -->
+      <div class="presenca">
+        <div class="contagem-presenca">
+          <strong id="ja-responderam">0</strong> de <span id="quantos-jogam">0</span> já responderam
+        </div>
+        <ul class="quem-joga" id="quem-joga"></ul>
       </div>
     </section>
 
     <!-- 4. Resultado da pergunta -->
+    <!-- Só se acertou e qual era a certa. O placar e os pontos ficam
+         para o fim: entre as perguntas, mostrariam quem acertou e quem
+         errou. -->
     <section id="tela-resultado" class="escondido">
-      <div class="cartao" style="text-align:center">
+      <div class="cartao cartao-veredito" id="cartao-veredito" role="status">
+        <div class="icone-veredito" id="icone-veredito" aria-hidden="true"></div>
         <div class="veredito" id="veredito"></div>
-        <div class="ganhos" id="ganhos"></div>
+        <div class="resposta-certa" id="resposta-certa"></div>
         <div class="sequencia escondido" id="sequencia"></div>
-        <div style="color:var(--texto-fraco);margin-top:18px">
-          seu total: <strong id="meu-total">0</strong>
-        </div>
       </div>
-
-      <h2>Placar</h2>
-      <ol class="placar" id="placar"></ol>
+      <div class="na-sala-resultado">
+        <p class="rotulo-presenca">Na sala · <span id="quantos-na-sala">0</span></p>
+        <ul class="quem-joga" id="quem-joga-resultado"></ul>
+      </div>
+      <p class="placar-no-fim">O placar sai no fim da partida.</p>
     </section>
 
     <!-- 5. Fim -->
@@ -127,6 +154,9 @@
 
 import { criarConexao, pintarEstado } from "./conexao.js";
 import { montarPodio } from "./podio.js";
+import { confirmar } from "./confirmar.js";
+import { montarAvatar } from "./avatar.js";
+import { abrirCartaoPessoa } from "./cartao-pessoa.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -141,8 +171,17 @@ let conexao = null;
 let codigoSala = null;
 let apelido = null;
 let meuId = null;
+// A senha da sala privada: vai na entrada, e fica guardada nesta aba
+// para a reconexão (na espera, quem cai precisa entrar de novo).
+let senhaSala = null;
 let cronometro = null;
 let meuResultado = null;
+// Esta pergunta (ou este resultado) a pessoa só assistiu: chegou no meio.
+let assistindo = false;
+// Quem está na sala (para a presença) e o último resultado da sala
+// (para dizer qual era a certa).
+let jogadoresNaSala = [];
+let ultimoResultado = null;
 
 // sessionStorage e não localStorage: a identidade vale para ESTA
 // aba e esta partida. Com localStorage, abrir o quiz de novo
@@ -162,9 +201,29 @@ function mostrarErro(mensagem) {
 const codigoDaUrl = (new URLSearchParams(location.search).get("codigo") ?? "")
   .toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6);
 
+/** Código de sala privada: mostra o campo da senha. */
+async function mostrarSenhaSePrivada(codigo) {
+  try {
+    const resposta = await fetch(`/api/salas/${encodeURIComponent(codigo)}`);
+    if (!resposta.ok) return;
+    const { sala } = await resposta.json();
+    if ($("codigo").value.trim().toUpperCase() !== codigo) return;
+    $("bloco-senha").classList.toggle("escondido", !sala.privada);
+  } catch {}
+}
+
+$("codigo").addEventListener("input", () => {
+  const codigo = $("codigo").value.trim().toUpperCase();
+  if (codigo.length === 6) mostrarSenhaSePrivada(codigo);
+  else $("bloco-senha").classList.add("escondido");
+});
+
 if (codigoDaUrl) {
   $("codigo").value = codigoDaUrl;
   $("apelido").focus();
+  mostrarSenhaSePrivada(codigoDaUrl);
+} else {
+  $("sem-codigo").classList.remove("escondido");
 }
 
 // ----- Logado? Entra com o nome da conta -----
@@ -194,6 +253,7 @@ try {
     codigoSala = guardado.codigo;
     apelido = guardado.apelido;
     meuId = guardado.id;
+    senhaSala = guardado.senha ?? null;
     abrirConexao();
   }
 } catch {
@@ -210,6 +270,7 @@ $("formulario").addEventListener("submit", async (evento) => {
   codigoSala = $("codigo").value.trim().toUpperCase();
   apelido = nomeDaConta ?? $("apelido").value.trim();
   meuId = null;
+  senhaSala = $("senha").value.trim() || null;
 
   // Confere a sala por HTTP ANTES de abrir o WebSocket. Dá para
   // pular e deixar o WebSocket recusar — mas aí a pessoa veria
@@ -225,6 +286,15 @@ $("formulario").addEventListener("submit", async (evento) => {
     if (sala.voce_apresenta) {
       return mostrarErro("Você é quem apresenta esta sala. Para jogar, entre com outra conta ou sem conta.");
     }
+    // Privada: a senha, mesmo com o código certo. Quem confere é o
+    // servidor, na entrada; aqui só não deixa ir sem ela.
+    if (sala.privada) {
+      $("bloco-senha").classList.remove("escondido");
+      if (!senhaSala) {
+        $("senha").focus();
+        return mostrarErro("Esta sala é privada: digite a senha que o organizador passou.");
+      }
+    }
   } catch {
     return mostrarErro("Não consegui falar com o servidor");
   }
@@ -239,7 +309,7 @@ function abrirConexao() {
     // lugar, com a pontuação, em vez de recusar por "apelido em
     // uso" — pelo próprio fantasma de quem caiu.
     aoAbrir: () =>
-      conexao.enviar({ tipo: "entrar", codigo: codigoSala, apelido, jogadorId: meuId }),
+      conexao.enviar({ tipo: "entrar", codigo: codigoSala, apelido, jogadorId: meuId, senha: senhaSala ?? undefined }),
     aoReceber: tratar,
     aoMudarEstado: (estado) => pintarEstado($("estado"), estado)
   });
@@ -249,7 +319,7 @@ function tratar(mensagem) {
   if (mensagem.tipo === "erro") {
     // Erros de regra do jogo (respondeu duas vezes, tempo
     // esgotado) não derrubam a conexão nem a tela.
-    if (["ja-respondeu", "tempo-esgotado", "nao-ha-pergunta-aberta"].includes(mensagem.codigo)) {
+    if (["ja-respondeu", "tempo-esgotado", "nao-ha-pergunta-aberta", "espectador"].includes(mensagem.codigo)) {
       return;
     }
 
@@ -260,6 +330,13 @@ function tratar(mensagem) {
       return;
     }
     sessionStorage.removeItem(GUARDADO);
+    // Senha errada (ou faltando): volta ao formulário com o código da
+    // sala e o campo da senha à vista, para tentar de novo.
+    if (["senha-incorreta", "senha-necessaria"].includes(mensagem.codigo)) {
+      if (codigoSala) $("codigo").value = codigoSala;
+      $("bloco-senha").classList.remove("escondido");
+      $("senha").value = "";
+    }
     return mostrarErro(mensagem.mensagem);
   }
 
@@ -277,12 +354,13 @@ function tratar(mensagem) {
     try {
       sessionStorage.setItem(
         GUARDADO,
-        JSON.stringify({ codigo: codigoSala, apelido, id: meuId })
+        JSON.stringify({ codigo: codigoSala, apelido, id: meuId, senha: senhaSala })
       );
     } catch {}
 
     $("titulo-sala").textContent = mensagem.sala.titulo;
     $("meu-apelido").textContent = mensagem.voce.apelido;
+    prenderVoltar();
 
     // Se a partida já estava rolando quando reconectei, o servidor
     // manda em seguida a pergunta no ar (com o tempo que sobra) ou o
@@ -292,25 +370,21 @@ function tratar(mensagem) {
   }
 
   if (mensagem.tipo === "jogadores") {
-    const lista = $("lista");
-    lista.innerHTML = "";
-
-    for (const jogador of mensagem.jogadores) {
-      const item = document.createElement("li");
-      // textContent, não innerHTML: o apelido é texto que um
-      // desconhecido digitou. Com innerHTML, alguém entraria com
-      // <img onerror=...> e executaria código na tela de todos.
-      item.textContent = jogador.apelido;
-      if (!jogador.online) item.classList.add("offline");
-      lista.append(item);
-    }
-
     $("total").textContent = mensagem.jogadores.length;
+    jogadoresNaSala = mensagem.jogadores;
+    desenharPresenca();
+    return;
+  }
+
+  // Quantos já responderam: o mesmo número que o telão mostra.
+  if (mensagem.tipo === "respondeu") {
+    $("ja-responderam").textContent = mensagem.quantos;
+    $("quantos-jogam").textContent = mensagem.total;
     return;
   }
 
   if (mensagem.tipo === "pergunta") return mostrarPergunta(mensagem);
-  if (mensagem.tipo === "resposta-recebida") return travarAlternativas();
+  if (mensagem.tipo === "resposta-recebida") return marcarResposta(mensagem.alternativaId);
   if (mensagem.tipo === "sua-resposta") {
     meuResultado = mensagem;
 
@@ -330,6 +404,14 @@ function tratar(mensagem) {
     return;
   }
 
+  // Depois do pódio, quem apresenta chama todo mundo de volta para a
+  // sala de espera, para outra partida na mesma sala.
+  if (mensagem.tipo === "sala-de-espera") {
+    partidaAcabou = false;
+    mostrar("espera");
+    return;
+  }
+
   if (mensagem.tipo === "sala-encerrada") {
     pararCronometro();
     sessionStorage.removeItem(GUARDADO);
@@ -341,6 +423,9 @@ function mostrarPergunta(mensagem) {
   mostrar("pergunta");
   $("aguardando").classList.add("escondido");
   meuResultado = null;
+  partidaAcabou = false;
+  assistindo = Boolean(mensagem.espectador);
+  $("assistindo").classList.toggle("escondido", !assistindo);
 
   $("posicao").textContent = `Pergunta ${mensagem.indice + 1} de ${mensagem.total}`;
   $("enunciado").textContent = mensagem.enunciado;
@@ -351,6 +436,11 @@ function mostrarPergunta(mensagem) {
   // anterior (por ter respondido, ou pelo tempo) valia para sempre,
   // e só a primeira pergunta da partida aceitava resposta.
   lista.classList.remove("travada");
+  // Só assistindo: as alternativas aparecem, mas não respondem.
+  if (assistindo) lista.classList.add("travada");
+
+  $("ja-responderam").textContent = "0";
+  $("quantos-jogam").textContent = jogadoresNaSala.length;
 
   for (const [posicao, alternativa] of mensagem.alternativas.entries()) {
     const item = document.createElement("li");
@@ -369,10 +459,13 @@ function mostrarPergunta(mensagem) {
     item.tabIndex = 0;
     item.setAttribute("role", "button");
 
+    // Dá para trocar até o tempo acabar: a escolha nova substitui a
+    // anterior (no servidor, vale a última).
     const responder = () => {
       if (lista.classList.contains("travada")) return;
+      if (item.classList.contains("escolhida")) return;
 
-      item.classList.add("escolhida");
+      marcarResposta(alternativa.id);
       conexao.enviar({ tipo: "responder", alternativaId: alternativa.id });
     };
 
@@ -384,8 +477,7 @@ function mostrarPergunta(mensagem) {
     });
 
     // Voltando à pergunta depois de recarregar: a escolha que já
-    // tinha feito continua marcada (a trava chega logo depois, na
-    // confirmação "resposta-recebida").
+    // tinha feito continua marcada.
     if (mensagem.suaResposta === alternativa.id) item.classList.add("escolhida");
 
     lista.append(item);
@@ -394,9 +486,68 @@ function mostrarPergunta(mensagem) {
   iniciarCronometro(mensagem.segundos);
 }
 
-function travarAlternativas() {
-  $("alternativas").classList.add("travada");
+/** Marca a alternativa escolhida (só ela) e avisa que dá para trocar. */
+function marcarResposta(alternativaId) {
+  for (const item of $("alternativas").children) {
+    item.classList.toggle("escolhida", item.dataset.id === String(alternativaId));
+  }
   $("aguardando").classList.remove("escondido");
+}
+
+/**
+ * Quem está na sala, em fichinhas com o rosto de cada um (a foto, ou a
+ * inicial na cor da pessoa, como no catálogo): na espera, na pergunta
+ * e no resultado. Só presença — nunca pontos nem quem acertou.
+ *
+ * Quem joga com conta é clicável: abre o cartãozinho com o perfil. O
+ * "Ver perfil" vai em outra aba — sair desta seria sair do jogo.
+ */
+function desenharPresenca() {
+  const MAXIMO = 14;
+  // Você primeiro; os outros, na ordem da lista (alfabética).
+  const ordem = [...jogadoresNaSala].sort((a, b) => (b.id === meuId) - (a.id === meuId));
+  $("quantos-na-sala").textContent = ordem.length;
+
+  for (const lista of [$("lista"), $("quem-joga"), $("quem-joga-resultado")]) {
+    lista.replaceChildren();
+    for (const jogador of ordem.slice(0, MAXIMO)) {
+      const ficha = document.createElement("li");
+      const eu = jogador.id === meuId;
+      if (eu) ficha.classList.add("eu");
+      if (!jogador.online) ficha.classList.add("offline");
+
+      // textContent, nunca innerHTML: o apelido é texto que um
+      // desconhecido digitou. Nome comprido corta com reticências
+      // (o inteiro fica no title); a sua ficha diz só "Você".
+      const nome = document.createElement("span");
+      nome.className = "nome-ficha";
+      nome.textContent = eu ? "Você" : jogador.apelido;
+      ficha.title = eu ? `${jogador.apelido} (você)` : jogador.apelido;
+      const rosto = montarAvatar(jogador.apelido, "avatar avatar-ficha", jogador.foto ?? null, jogador.cor ?? null);
+
+      if (jogador.usuarioId) {
+        const botao = document.createElement("button");
+        botao.type = "button";
+        botao.className = "ficha-perfil";
+        botao.setAttribute("aria-label", `Perfil de ${jogador.apelido}`);
+        botao.append(rosto, nome);
+        botao.addEventListener("click", (evento) => {
+          evento.stopPropagation(); // senão o clique fecha o cartão que abriu
+          abrirCartaoPessoa(jogador.usuarioId, botao, { meu: eu, novaAba: true });
+        });
+        ficha.append(botao);
+      } else {
+        ficha.append(rosto, nome);
+      }
+      lista.append(ficha);
+    }
+    if (jogadoresNaSala.length > MAXIMO) {
+      const mais = document.createElement("li");
+      mais.className = "mais";
+      mais.textContent = `+${jogadoresNaSala.length - MAXIMO}`;
+      lista.append(mais);
+    }
+  }
 }
 
 // O contador da tela é DESENHO. Quem decide se a resposta chegou
@@ -429,34 +580,79 @@ function pararCronometro() {
 function mostrarResultado(mensagem) {
   pararCronometro();
   mostrar("resultado");
+  // Chegou durante o resultado: este também foi só para assistir.
+  if (mensagem.assistiu) assistindo = true;
 
-  pintarVeredito();
-
-  const eu = mensagem.placar.find((p) => p.id === meuId);
-  $("meu-total").textContent = eu?.pontos ?? 0;
-
-  desenharPlacar($("placar"), mensagem.placar);
+  ultimoResultado = mensagem;
+  pintarVeredito({ comEfeito: true });
 }
 
-function pintarVeredito() {
+/**
+ * O veredito desta pergunta, com cara de jogo: ícone grande, cor,
+ * um pulinho no acerto e um tremido no erro (e uma vibração curta,
+ * no celular). Pontos não aparecem — o placar sai no fim.
+ *
+ * `comEfeito`: a animação toca uma vez por resultado. Repintar porque
+ * o veredito pessoal chegou depois (ordem de rede) não repete.
+ */
+function pintarVeredito({ comEfeito = false } = {}) {
   $("sequencia").classList.add("escondido");
+  const textoCerta = ultimoResultado?.distribuicao.find((d) => d.correta)?.texto ?? "";
 
-  if (!meuResultado) {
-    $("veredito").textContent = "Você não respondeu";
-    $("veredito").className = "veredito errou";
-    $("ganhos").textContent = "";
-    return;
+  let tipo, icone, titulo, detalhe;
+  if (!meuResultado && assistindo) {
+    [tipo, icone, titulo, detalhe] = ["assistiu", "👀", "Esta você assistiu", "A próxima pergunta é sua."];
+  } else if (!meuResultado) {
+    [tipo, icone, titulo, detalhe] = ["sem-resposta", "⏱", "O tempo acabou", textoCerta ? `A certa era: ${textoCerta}` : ""];
+  } else if (meuResultado.acertou) {
+    [tipo, icone, titulo, detalhe] = ["acertou", "✓", "Acertou!", textoCerta];
+  } else {
+    [tipo, icone, titulo, detalhe] = ["errou", "✗", "Errou", textoCerta ? `A certa era: ${textoCerta}` : ""];
   }
 
-  $("veredito").textContent = meuResultado.acertou ? "Acertou!" : "Errou";
-  $("veredito").className = `veredito ${meuResultado.acertou ? "acertou" : "errou"}`;
-  $("ganhos").textContent = meuResultado.ganhos > 0 ? `+${meuResultado.ganhos} pontos` : "";
+  $("icone-veredito").textContent = icone;
+  $("veredito").textContent = titulo;
+  $("veredito").className = `veredito ${tipo === "acertou" ? "acertou" : tipo === "errou" || tipo === "sem-resposta" ? "errou" : ""}`;
+  $("resposta-certa").textContent = detalhe;
 
-  // Acertos seguidos rendem bônus a partir do segundo (pontuacao.js).
-  if (meuResultado.sequencia >= 2) {
-    $("sequencia").textContent =
-      `🔥 ${meuResultado.sequencia} seguidas` + (meuResultado.bonus > 0 ? ` · bônus de +${meuResultado.bonus}` : "");
+  // Acertos seguidos: a sequência aparece a partir do segundo.
+  if (meuResultado?.acertou && meuResultado.sequencia >= 2) {
+    $("sequencia").textContent = `🔥 ${meuResultado.sequencia} seguidas`;
     $("sequencia").classList.remove("escondido");
+  }
+
+  const cartao = $("cartao-veredito");
+  const jaEra = cartao.dataset.tipo === tipo;
+  cartao.dataset.tipo = tipo;
+  if (!comEfeito && jaEra) return;
+
+  // Reinicia a animação: tira a classe, força o navegador a notar, põe de novo.
+  cartao.classList.remove("animar");
+  void cartao.offsetWidth;
+  cartao.classList.add("animar");
+
+  if (tipo === "acertou") {
+    soltarConfete(cartao);
+    navigator.vibrate?.(60);
+  } else if (tipo === "errou") {
+    navigator.vibrate?.([70, 60, 70]);
+  }
+}
+
+/** Um punhado de confetes saindo do ícone, no acerto. */
+function soltarConfete(cartao) {
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  const cores = ["#48c78e", "#4ea3ff", "#facc15", "#f472b6", "#a78bfa"];
+  for (let i = 0; i < 18; i++) {
+    const pedaco = document.createElement("span");
+    pedaco.className = "confete";
+    const angulo = (i / 18) * Math.PI * 2;
+    const distancia = 70 + Math.random() * 60;
+    pedaco.style.setProperty("--x", `${Math.cos(angulo) * distancia}px`);
+    pedaco.style.setProperty("--y", `${Math.sin(angulo) * distancia - 20}px`);
+    pedaco.style.background = cores[i % cores.length];
+    cartao.append(pedaco);
+    setTimeout(() => pedaco.remove(), 900);
   }
 }
 
@@ -482,7 +678,9 @@ function desenharPlacar(elemento, placar) {
 function mostrarFim(mensagem) {
   pararCronometro();
   mostrar("fim");
-  sessionStorage.removeItem(GUARDADO);
+  partidaAcabou = true;
+  // A sala continua (volta para a espera): a identidade fica guardada,
+  // e recarregar a página leva de volta à sala de espera dela.
 
   const posicao = mensagem.placar.findIndex((p) => p.id === meuId);
   $("colocacao").textContent =
@@ -523,6 +721,54 @@ function desenharEstrelas(escolhida) {
     caixa.append(estrela);
   }
 }
+
+// ----- O "Voltar" do navegador, dentro da sala -----
+//
+// Sem isto, um toque no Voltar (no celular, um gesto de deslizar)
+// saía da página da partida: na sala de espera, sair conta como
+// desistir, e a pessoa sumia da lista. E a página anterior voltava
+// do jeito que estava, com a janela do código ainda aberta.
+//
+// Ao entrar na sala, a página empilha uma entrada no histórico. O
+// Voltar tira essa entrada (popstate) sem sair daqui, e aí dá para
+// perguntar. Depois do fim da partida, o Voltar volta direto.
+let presoNaSala = false;
+let partidaAcabou = false;
+
+function prenderVoltar() {
+  if (presoNaSala) return;
+  presoNaSala = true;
+  history.pushState({ naSala: true }, "", location.href);
+}
+
+addEventListener("popstate", async () => {
+  if (!presoNaSala) return;
+  presoNaSala = false;
+
+  if (partidaAcabou) {
+    history.back();
+    return;
+  }
+
+  const sair = await confirmar({
+    titulo: "Sair da sala?",
+    texto: $("tela-espera").classList.contains("escondido")
+      ? "A partida continua sem você. Seus pontos ficam no placar."
+      : "Você sai da sala de espera e some da lista de quem entrou.",
+    sim: "Sair da sala",
+    nao: "Continuar na sala"
+  });
+
+  if (!sair) {
+    prenderVoltar();
+    return;
+  }
+
+  // Saiu de propósito: nada de retomar a sala ao recarregar.
+  sessionStorage.removeItem(GUARDADO);
+  conexao?.encerrar();
+  location.replace("index.html#salas");
+});
 </script>
 </body>
 </html>

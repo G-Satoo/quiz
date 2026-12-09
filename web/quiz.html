@@ -90,6 +90,31 @@
 
           <p class="estimativa-partida" id="partida-estimativa"></p>
           <p class="aviso-partida" id="partida-aviso"></p>
+
+          <!-- Quem pode entrar pelo lobby. O código e o QR do telão
+               entram sempre: são o atalho de quem está na sala. -->
+          <fieldset class="acesso-partida" id="acesso-partida">
+            <legend>Quem pode entrar</legend>
+            <label class="opcao-acesso" id="opcao-publica">
+              <input type="radio" name="acesso" value="publica" checked>
+              <span><strong>Pública</strong> — aparece no lobby, e qualquer pessoa entra</span>
+            </label>
+            <label class="opcao-acesso">
+              <input type="radio" name="acesso" value="privada">
+              <span><strong>Privada</strong> — aparece no lobby com cadeado; só entra quem tiver a senha (pelo lobby, pelo código ou pelo QR)</span>
+            </label>
+            <div class="campo-senha-sala escondido" id="campo-senha-sala">
+              <label for="senha-sala">Senha da sala</label>
+              <input id="senha-sala" type="text" maxlength="40" autocomplete="off"
+                     placeholder="Pelo menos 4 caracteres">
+            </div>
+            <div class="campo-limite-sala">
+              <label for="limite-sala">Máximo de jogadores (opcional)</label>
+              <input id="limite-sala" type="number" inputmode="numeric" min="2" max="200" step="1"
+                     placeholder="Até 200">
+            </div>
+            <p class="dica-acesso escondido" id="dica-acesso"></p>
+          </fieldset>
         </section>
       </main>
 
@@ -605,12 +630,81 @@ $("botao-jogar").addEventListener("click", () => {
     return;
   }
 
+  const acesso = lerAcesso();
+  if (acesso.erro) {
+    $("dica-acesso").textContent = acesso.erro;
+    $("dica-acesso").classList.remove("escondido");
+    $("senha-sala").focus();
+    return;
+  }
+
+  // Quantas pessoas cabem na sala: em branco, o máximo do site.
+  const limiteTexto = $("limite-sala").value.trim();
+  const limite = limiteTexto === "" ? null : Number(limiteTexto);
+  if (limite !== null && (!Number.isInteger(limite) || limite < 2 || limite > 200)) {
+    $("dica-acesso").textContent = "O máximo de jogadores vai de 2 a 200 — ou deixe em branco.";
+    $("dica-acesso").classList.remove("escondido");
+    $("limite-sala").focus();
+    return;
+  }
+
   const parametros = new URLSearchParams({ apresentar: quiz.id });
   if (leitura.quantidade < leitura.disponiveis) parametros.set("quantidade", leitura.quantidade);
   if (leitura.segundos !== null) parametros.set("segundos", leitura.segundos);
+  if (limite !== null) parametros.set("limite", limite);
+
+  // A senha vai pelo sessionStorage, e não pelo endereço: na URL ela
+  // ficaria no histórico do navegador de quem apresenta.
+  try {
+    sessionStorage.setItem("quiz-acesso-sala", JSON.stringify(acesso));
+  } catch {
+    // Armazenamento bloqueado: a sala abre privada e sem senha (só código).
+  }
 
   location.href = `index.html?${parametros}`;
 });
+
+// ----- Quem pode entrar -----
+
+const SENHA_MIN = 4;
+
+function lerAcesso() {
+  const publica = document.querySelector('input[name="acesso"]:checked')?.value === "publica";
+  const senha = $("senha-sala").value.trim();
+  if (!publica && senha.length < SENHA_MIN) {
+    return { erro: `Sala privada precisa de uma senha de pelo menos ${SENHA_MIN} caracteres: é ela que deixa entrar.` };
+  }
+  return { publica, senha: publica ? "" : senha };
+}
+
+function atualizarAcesso() {
+  const privada = document.querySelector('input[name="acesso"]:checked')?.value === "privada";
+  $("campo-senha-sala").classList.toggle("escondido", !privada);
+  if (!$("dica-acesso").dataset.fixa) $("dica-acesso").classList.add("escondido");
+}
+
+for (const opcao of document.querySelectorAll('input[name="acesso"]')) {
+  opcao.addEventListener("change", atualizarAcesso);
+}
+$("limite-sala").addEventListener("input", () => {
+  if (!$("dica-acesso").dataset.fixa) $("dica-acesso").classList.add("escondido");
+});
+$("senha-sala").addEventListener("input", () => {
+  if (!$("dica-acesso").dataset.fixa) $("dica-acesso").classList.add("escondido");
+});
+
+// Quiz fora do catálogo só abre sala privada: o lobby é uma vitrine,
+// e o título dele ainda não passou pela moderação.
+if (quiz && quiz.situacao !== "publicado") {
+  const publica = document.querySelector('input[name="acesso"][value="publica"]');
+  publica.disabled = true;
+  $("opcao-publica").classList.add("desligada");
+  document.querySelector('input[name="acesso"][value="privada"]').checked = true;
+  $("dica-acesso").textContent = "Este quiz não está no catálogo, então a sala é privada, com senha. No lobby ele aparece sem o título.";
+  $("dica-acesso").dataset.fixa = "1";
+  $("dica-acesso").classList.remove("escondido");
+}
+atualizarAcesso();
 </script>
 </body>
 </html>

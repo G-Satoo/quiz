@@ -22,6 +22,8 @@
 // fecham a aba — desaparece sozinha.
 // ============================================================
 
+import { randomUUID } from "node:crypto";
+
 import { redis } from "../redis.js";
 
 // 6 horas. Generoso de propósito: é melhor uma sala esquecida
@@ -30,6 +32,14 @@ import { redis } from "../redis.js";
 export const VALIDADE_SEGUNDOS = 6 * 60 * 60;
 
 const chaveSala = (codigo) => `sala:${codigo}`;
+
+// O índice do lobby: id do lobby -> código da sala. O lobby lista as
+// salas por um id próprio, e não pelo código, porque o código de uma
+// sala privada é segredo — ele entra direto, sem senha.
+//
+// Não expira junto com as salas (é uma chave só para todas): quem
+// lista apaga daqui as entradas cuja sala já sumiu.
+const CHAVE_LOBBY = "salas:lobby";
 const chaveJogadores = (codigo) => `sala:${codigo}:jogadores`;
 
 // Quem está com a conexão viva AGORA. Separado da lista de
@@ -45,6 +55,8 @@ const chaveOnline = (codigo) => `sala:${codigo}:online`;
 // para todo mundo, então o custo cresce com o quadrado do número
 // de jogadores.
 export const MAX_JOGADORES = 200;
+// O menor limite que quem apresenta pode pôr na sala.
+export const MIN_LIMITE = 2;
 
 /**
  * Cria a sala. O código já vem pronto de quem chamou, porque é
@@ -52,7 +64,10 @@ export const MAX_JOGADORES = 200;
  *
  * Devolve false se o código já estiver em uso.
  */
-export async function criar(codigo, { quizId, apresentadorId, titulo, quantidade = null, segundos = null }) {
+export async function criar(codigo, {
+  quizId, apresentadorId, titulo, quantidade = null, segundos = null,
+  publica = false, senhaHash = null, noCatalogo = false, limite = MAX_JOGADORES
+}) {
   // HSETNX grava só se a chave ainda não tiver aquele campo, numa
   // operação atômica. É o mesmo raciocínio do UNIQUE do banco:
   // duas requisições simultâneas com o mesmo código sorteado não
@@ -60,6 +75,8 @@ export async function criar(codigo, { quizId, apresentadorId, titulo, quantidade
   const criou = await redis.hsetnx(chaveSala(codigo), "quiz_id", String(quizId));
 
   if (criou === 0) return false;
+
+  const idLobby = randomUUID();
 
   await redis
     .multi()
@@ -72,9 +89,23 @@ export async function criar(codigo, { quizId, apresentadorId, titulo, quantidade
       // quantos segundos cada. Vazio é "todas, cada uma com o seu
       // tempo" — o jeito de antes.
       quantidade: quantidade === null ? "" : String(quantidade),
-      segundos: segundos === null ? "" : String(segundos)
+      segundos: segundos === null ? "" : String(segundos),
+      // Quem pode entrar pelo lobby. Pública: qualquer um, com um
+      // clique. Privada: com a senha, se houver; sem senha, só quem
+      // tiver o código ou o QR. A senha mora aqui só como hash.
+      publica: publica ? "1" : "0",
+      senha_hash: senhaHash ?? "",
+      // O lobby só mostra o título de quiz que passou pela moderação.
+      no_catalogo: noCatalogo ? "1" : "0",
+      lobby_id: idLobby,
+      // Quantas partidas esta sala já começou: depois do fim, ela volta
+      // para a espera e pode jogar de novo (ver voltarParaEspera).
+      rodada: "1",
+      // Quantas pessoas cabem: o lobby mostra "3/10" e "Cheia".
+      limite: String(limite)
     })
     .expire(chaveSala(codigo), VALIDADE_SEGUNDOS)
+    .hset(CHAVE_LOBBY, idLobby, codigo)
     .exec();
 
   return true;
@@ -97,8 +128,59 @@ export async function ler(codigo) {
     criadaEm: dados.criada_em,
     quantidade: dados.quantidade ? Number(dados.quantidade) : null,
     segundos: dados.segundos ? Number(dados.segundos) : null,
-    apresentadorAusenteDesde: dados.apresentador_ausente_desde ?? null
+    apresentadorAusenteDesde: dados.apresentador_ausente_desde ?? null,
+    publica: dados.publica === "1",
+    senhaHash: dados.senha_hash || null,
+    noCatalogo: dados.no_catalogo === "1",
+    idLobby: dados.lobby_id ?? null,
+    totalPerguntas: dados.total_perguntas ? Number(dados.total_perguntas) : null,
+    indice: dados.indice === undefined ? null : Number(dados.indice),
+    rodada: Number(dados.rodada ?? 1),
+    limite: Number(dados.limite ?? MAX_JOGADORES),
+    ultimaPartida: dados.ultima_partida ?? null
   };
+}
+
+/**
+ * Como os resultados desta partida se chamam no Postgres. A primeira
+ * da sala usa o código, como sempre; as seguintes, "código-2",
+ * "código-3"... — os resultados são únicos por (sala, jogador), e a
+ * segunda partida com as mesmas pessoas seria descartada.
+ */
+export function chaveDaPartida(sala) {
+  return sala.rodada > 1 ? `${sala.codigo}-${sala.rodada}` : sala.codigo;
+}
+
+/** Anota qual foi a última partida terminada (é ela que as estrelas avaliam). */
+export async function marcarUltimaPartida(codigo, chave) {
+  await redis.hset(chaveSala(codigo), "ultima_partida", chave);
+}
+
+/**
+ * As salas do lobby, das mais novas para as mais velhas. Cada item é
+ * a sala de ler() mais quantos jogadores tem.
+ *
+ * Entrada cuja sala expirou ou foi encerrada sai do índice aqui.
+ */
+export async function listarLobby() {
+  const indice = await redis.hgetall(CHAVE_LOBBY);
+  const lista = [];
+
+  for (const [id, codigo] of Object.entries(indice)) {
+    const sala = await ler(codigo);
+    if (!sala || sala.idLobby !== id) {
+      await redis.hdel(CHAVE_LOBBY, id);
+      continue;
+    }
+    lista.push({ ...sala, jogadores: await redis.hlen(chaveJogadores(codigo)) });
+  }
+
+  return lista.sort((a, b) => (b.criadaEm ?? "").localeCompare(a.criadaEm ?? ""));
+}
+
+/** O código da sala de um id do lobby, ou null. */
+export async function codigoDoLobby(id) {
+  return (await redis.hget(CHAVE_LOBBY, id)) ?? null;
 }
 
 export async function existe(codigo) {
@@ -118,8 +200,11 @@ export async function entrar(codigo, { jogadorId, apelido }) {
   if (!(await existe(codigo))) return { ok: false, motivo: "sala-inexistente" };
 
   const jogadores = await redis.hgetall(chaveJogadores(codigo));
+  const limite = Number((await redis.hget(chaveSala(codigo), "limite")) ?? MAX_JOGADORES);
 
-  if (Object.keys(jogadores).length >= MAX_JOGADORES) {
+  // Quem já está na lista (caiu e voltou) tem o lugar garantido: a
+  // sala cheia barra só quem chega agora.
+  if (!(jogadorId in jogadores) && Object.keys(jogadores).length >= limite) {
     return { ok: false, motivo: "sala-cheia" };
   }
 
@@ -176,7 +261,38 @@ export async function mudarFase(codigo, fase) {
 }
 
 /** Apaga a sala e tudo dela. Usado quando o apresentador encerra. */
+/**
+ * Depois do fim, a sala volta para a espera: o placar zera, as
+ * perguntas saem, e quem apresenta pode começar outra partida com
+ * quem ficou. Quem saiu durante a partida sai da lista — na espera,
+ * a lista é de quem está aqui.
+ */
+export async function voltarParaEspera(codigo) {
+  const [totalBruto, rodadaBruta] = await redis.hmget(chaveSala(codigo), "total_perguntas", "rodada");
+  const total = Number(totalBruto ?? 0);
+
+  const chaves = [chavePerguntas(codigo), chavePontos(codigo), chaveSequencias(codigo), chaveEspectadores(codigo)];
+  for (let i = 0; i < total; i++) chaves.push(chaveRespostas(codigo, i), chaveFechou(codigo, i));
+
+  const [jogadores, online] = await Promise.all([
+    redis.hgetall(chaveJogadores(codigo)),
+    redis.hgetall(chaveOnline(codigo))
+  ]);
+  const foram = Object.keys(jogadores).filter((id) => online[id] !== "1");
+
+  const lote = redis
+    .multi()
+    .del(...chaves)
+    .hdel(chaveSala(codigo), "indice", "inicio_ms", "total_perguntas")
+    .hset(chaveSala(codigo), { fase: "aguardando", rodada: String(Number(rodadaBruta ?? 1) + 1) });
+  if (foram.length > 0) lote.hdel(chaveJogadores(codigo), ...foram);
+  await lote.exec();
+}
+
 export async function encerrar(codigo) {
+  const idLobby = await redis.hget(chaveSala(codigo), "lobby_id");
+  if (idLobby) await redis.hdel(CHAVE_LOBBY, idLobby);
+
   await redis.del(
     chaveSala(codigo),
     chaveJogadores(codigo),
@@ -199,6 +315,26 @@ const chaveRespostas = (codigo, indice) => `sala:${codigo}:respostas:${indice}`;
 const chavePontos = (codigo) => `sala:${codigo}:pontos`;
 const chaveContas = (codigo) => `sala:${codigo}:contas`;
 const chaveSequencias = (codigo) => `sala:${codigo}:sequencias`;
+const chaveFechou = (codigo, indice) => `sala:${codigo}:fechou:${indice}`;
+
+// Quem chegou no meio de uma pergunta: jogadorId -> índice dela. Essa
+// a pessoa só assiste; responde a partir da próxima.
+const chaveEspectadores = (codigo) => `sala:${codigo}:espectadores`;
+
+export async function marcarEspectador(codigo, jogadorId, indice) {
+  await redis.hset(chaveEspectadores(codigo), jogadorId, String(indice));
+  await redis.expire(chaveEspectadores(codigo), VALIDADE_SEGUNDOS);
+}
+
+export async function ehEspectador(codigo, jogadorId, indice) {
+  return (await redis.hget(chaveEspectadores(codigo), jogadorId)) === String(indice);
+}
+
+/** Quantos só assistem a esta pergunta (não contam em "todos responderam"). */
+export async function contarEspectadores(codigo, indice) {
+  const todos = await redis.hvals(chaveEspectadores(codigo));
+  return todos.filter((i) => i === String(indice)).length;
+}
 
 /**
  * Anota que este jogador da sala é esta conta.
@@ -232,6 +368,8 @@ export async function guardarPerguntas(codigo, perguntas) {
     .multi()
     .set(chavePerguntas(codigo), JSON.stringify(perguntas))
     .expire(chavePerguntas(codigo), VALIDADE_SEGUNDOS)
+    // Para o lobby dizer "pergunta 3 de 10" sem ler as perguntas todas.
+    .hset(chaveSala(codigo), "total_perguntas", String(perguntas.length))
     .exec();
 }
 
@@ -260,16 +398,19 @@ export async function lerPerguntaAberta(codigo) {
 }
 
 /**
- * Registra a resposta de um jogador.
+ * Registra a resposta de um jogador — ou a troca, se ele mudou de
+ * ideia. Vale a última escolha, e o tempo dela.
  *
- * HSETNX: grava só se aquele jogador ainda não tiver respondido
- * esta pergunta. É o que impede alguém mandar dez respostas e
- * ficar com a melhor — a primeira é a que vale, e a decisão é
- * atômica no Redis, não um "if" no JavaScript que duas mensagens
- * simultâneas atravessariam.
+ * Trocar não dá vantagem: ninguém sabe se acertou antes de a
+ * pergunta fechar, e aí é para todo mundo junto. (Antes era a
+ * primeira que valia, por HSETNX; a regra protegia contra "mandar
+ * dez e ficar com a melhor", que sem saber o resultado não existe.)
+ *
+ * Devolve true se é a primeira resposta desta pessoa nesta pergunta:
+ * só ela conta em "quantos já responderam".
  */
 export async function registrarResposta(codigo, indice, jogadorId, resposta) {
-  const gravou = await redis.hsetnx(
+  const nova = await redis.hset(
     chaveRespostas(codigo, indice),
     jogadorId,
     JSON.stringify(resposta)
@@ -277,7 +418,7 @@ export async function registrarResposta(codigo, indice, jogadorId, resposta) {
 
   await redis.expire(chaveRespostas(codigo, indice), VALIDADE_SEGUNDOS);
 
-  return gravou === 1;
+  return nova === 1;
 }
 
 /**
@@ -290,14 +431,14 @@ export async function registrarResposta(codigo, indice, jogadorId, resposta) {
  * respondeu" e as duas fechavam — e quem acertou ganhava os
  * pontos em dobro.
  *
- * SET NX é o mesmo raciocínio do HSETNX das respostas: a decisão
+ * SET NX é o mesmo raciocínio do HSETNX da criação da sala: a decisão
  * de quem chegou primeiro é atômica no Redis. Um "if fase ===
  * 'pergunta'" no JavaScript seria atravessado pelas duas
  * mensagens, que leriam a fase antes de qualquer uma mudá-la.
  */
 export async function reservarFechamento(codigo, indice) {
   const reservou = await redis.set(
-    `sala:${codigo}:fechou:${indice}`,
+    chaveFechou(codigo, indice),
     "1",
     "EX",
     VALIDADE_SEGUNDOS,

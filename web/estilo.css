@@ -310,6 +310,8 @@ input.codigo {
 
 /* Quem caiu continua na lista, apagado — cair não é sair. */
 .jogadores li.offline { opacity: 0.4; }
+.jogadores li { display: inline-flex; align-items: center; gap: 8px; }
+.jogadores .avatar-ficha { width: 28px; height: 28px; font-size: 13px; flex: none; }
 
 /* ============================================================
    Editor de quiz
@@ -3028,45 +3030,24 @@ a.card-jogador:hover .nome-jogador { text-decoration: underline; }
 .topo-site .estado { grid-column: 1 / -1; }
 .topo-site .estado:empty { display: none; }
 
-/* O código: um campo só, com o botão de entrar grudado. */
-.codigo-topo {
-  display: flex;
+/* As salas abertas: o botão do meio do topo, com a bolinha "ao vivo". */
+.botao-salas {
+  display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 9px;
   height: 38px;
-  padding: 0 4px 0 14px;
+  padding: 0 18px 0 14px;
   border: 1px solid var(--borda);
   border-radius: 999px;
   background: var(--fundo);
+  color: var(--texto);
+  font-size: 14px;
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
   transition: border-color 0.15s;
 }
-.codigo-topo:focus-within { border-color: var(--destaque); }
-.codigo-topo input {
-  width: 150px;
-  margin: 0;
-  padding: 0;
-  border: none;
-  background: transparent;
-  font-family: var(--mono);
-  font-size: 15px;
-  font-weight: 700;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-}
-.codigo-topo input::placeholder {
-  font-family: inherit;
-  font-weight: 500;
-  letter-spacing: 0;
-  text-transform: none;
-  color: var(--texto-fraco);
-}
-.codigo-topo input:focus { outline: none; }
-.codigo-topo button {
-  height: 30px;
-  padding: 0 14px;
-  border-radius: 999px;
-  font-size: 13px;
-}
+.botao-salas:hover { border-color: var(--destaque); }
 
 /* A conta: "Entrar" com ícone, ou a foto com a setinha. */
 .botao-conta {
@@ -3132,9 +3113,7 @@ a.card-jogador:hover .nome-jogador { text-decoration: underline; }
 
 @media (max-width: 620px) {
   .topo-site { grid-template-columns: auto 1fr auto; gap: 10px; padding: 12px 14px; }
-  .codigo-topo { justify-self: stretch; min-width: 0; }
-  .codigo-topo input { width: 100%; min-width: 0; font-size: 14px; }
-  .codigo-topo .ponto-vivo { display: none; }
+  .botao-salas { justify-self: center; padding: 0 14px 0 12px; font-size: 13px; }
   .botao-conta > span:not(.avatar) { display: none; }
   .botao-conta { padding: 0 10px; }
   .botao-conta.logado .seta-menu { display: none; }
@@ -3142,9 +3121,6 @@ a.card-jogador:hover .nome-jogador { text-decoration: underline; }
   .topo-site .botao-novo { width: 38px; padding: 0; justify-content: center; font-size: 20px; }
   .lado-direito { gap: 8px; }
 }
-
-/* Placeholder do código na letra do site, não na monoespaçada do código. */
-.codigo-topo input::placeholder { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; font-size: 14px; }
 
 /* ----- Voltar (e "ir para"), em vez de "← texto" solto -----
    Uma pílula com uma setinha desenhada, no mesmo formato dos botões
@@ -3819,3 +3795,182 @@ a.card-jogador:hover .nome-jogador { text-decoration: underline; }
 
 /* Editor: "hoje", "atual"... no título ou na descrição. */
 .aviso-envelhece { margin: 6px 0 12px; font-size: 13px; color: var(--alerta, #f5c518); }
+
+/* ============================================================
+   Lobby: as salas abertas agora (lobby.js)
+   ============================================================ */
+.lobby { margin-bottom: 30px; }
+.lista-lobby { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.sala-lobby {
+  display: flex; align-items: center; gap: 14px;
+  padding: 12px 14px 12px 18px;
+  border: 1px solid var(--borda); border-radius: var(--raio);
+  background: linear-gradient(90deg, color-mix(in srgb, var(--cor-sala-escura) 35%, transparent), var(--superficie) 40%);
+  position: relative; overflow: hidden;
+}
+/* A faixa da categoria, à esquerda: a mesma cor das capas. */
+.sala-lobby::before {
+  content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 4px;
+  background: var(--cor-sala);
+}
+.corpo-sala-lobby { flex: 1; min-width: 0; }
+/* A capa do quiz, pequena e em pé como as do catálogo (3:4). */
+.capa-sala-lobby {
+  flex: none; width: 54px; height: 72px; border-radius: 8px; overflow: hidden;
+  background: var(--superficie); display: grid; place-items: center;
+  /* O desenho da categoria (.arte-capa) se posiciona pelo ancestral
+     posicionado mais próximo: sem isto, ele cobria o card inteiro. */
+  position: relative;
+}
+.capa-sala-lobby img, .capa-sala-lobby svg { width: 100%; height: 100%; object-fit: cover; display: block; }
+.capa-sala-lobby.sem-capa { border: 1px dashed var(--borda); color: var(--texto-fraco); font-size: 22px; font-weight: 700; }
+#tela-salas .busca-catalogo { max-width: none; margin-bottom: 16px; }
+.linha-sala-lobby { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.titulo-sala-lobby { font-size: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+.titulo-sala-lobby.sem-titulo { color: var(--texto-fraco); font-weight: 500; font-style: italic; }
+.meta-sala-lobby { color: var(--texto-fraco); font-size: 13px; margin-top: 3px; }
+.selo-acesso {
+  font-size: 12px; font-weight: 600; padding: 2px 9px; border-radius: 999px; white-space: nowrap;
+  border: 1px solid var(--borda); color: var(--texto-fraco);
+}
+.selo-acesso.publica { color: var(--sucesso); border-color: color-mix(in srgb, var(--sucesso) 45%, transparent); }
+.selo-acesso.privada { color: #f5b942; border-color: color-mix(in srgb, #f5b942 45%, transparent); }
+.botao-entrar-lobby { white-space: nowrap; }
+/* Lotação: "👥 3/10", à direita do título; cheia em vermelho. */
+.lotacao-sala {
+  margin-left: auto; font-size: 12px; font-weight: 700; white-space: nowrap;
+  font-family: var(--mono); color: var(--texto-fraco);
+}
+.lotacao-sala.cheia { color: var(--erro); font-family: inherit; }
+.vazio-lobby { color: var(--texto-fraco); margin: 4px 0 0; }
+.janela-senha-sala h2 { margin: 0; }
+.janela-senha-sala input { width: 100%; margin: 6px 0 16px; }
+.janela-senha-sala .erro { margin-bottom: 12px; padding: 8px 10px; border-radius: 8px; }
+
+/* No telão: quem pode entrar nesta sala. */
+.acesso-sala { margin-top: 14px; display: flex; justify-content: center; }
+.acesso-sala .selo-acesso { font-size: 14px; padding: 4px 12px; }
+
+/* Na página do quiz: escolher quem pode entrar. */
+.acesso-partida { border: 0; padding: 0; margin: 18px 0 0; display: grid; gap: 8px; }
+.acesso-partida legend { font-size: 13px; color: var(--texto-fraco); margin-bottom: 6px; padding: 0; }
+.opcao-acesso { display: flex; gap: 10px; align-items: flex-start; cursor: pointer; font-size: 14px; line-height: 1.4; }
+/* O input do site é um campo de texto largo; aqui é um botão de opção. */
+.opcao-acesso input { width: auto; flex: none; margin: 3px 0 0; padding: 0; accent-color: var(--destaque); }
+.opcao-acesso.desligada { opacity: 0.5; cursor: default; }
+.opcao-acesso span { color: var(--texto-fraco); }
+.opcao-acesso strong { color: var(--texto); }
+.campo-senha-sala { margin-left: 26px; }
+.campo-senha-sala input { width: 100%; max-width: 360px; }
+.dica-acesso { color: var(--texto-fraco); font-size: 13px; margin: 0; }
+.campo-limite-sala { margin-top: 6px; }
+.campo-limite-sala input { width: 100%; max-width: 160px; margin-bottom: 4px; }
+
+@media (max-width: 560px) {
+  /* No celular: capa e texto lado a lado, e o Entrar embaixo, largo. */
+  .sala-lobby { flex-wrap: wrap; }
+  .corpo-sala-lobby { flex: 1 1 0; }
+  .botao-entrar-lobby { width: 100%; }
+}
+
+/* A tela "Salas abertas": o título e, ao lado, entrar com o código. */
+.cabeca-salas { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 18px; }
+.cabeca-salas h1 { margin: 0; }
+.cabeca-salas .subtitulo { margin: 6px 0 0; }
+.botao-codigo { white-space: nowrap; flex: none; }
+.cerquilha { font-family: var(--mono); font-weight: 700; color: var(--destaque); }
+.sem-codigo { text-align: center; color: var(--texto-fraco); margin-top: 18px; }
+@media (max-width: 560px) {
+  .cabeca-salas { flex-direction: column; }
+  .botao-codigo { width: 100%; }
+}
+
+/* ============================================================
+   Tela do jogador: presença e veredito (jogar.html)
+   ============================================================ */
+
+/* Quem está jogando junto, em fichinhas. Só presença: nada de pontos. */
+.presenca { margin-top: 22px; }
+.contagem-presenca { color: var(--texto-fraco); font-size: 14px; margin-bottom: 8px; }
+.contagem-presenca strong { color: var(--texto); }
+.quem-joga { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.quem-joga li {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-size: 13px; padding: 3px 10px 3px 3px; border-radius: 999px;
+  border: 1px solid var(--borda); background: var(--superficie); color: var(--texto-fraco);
+}
+.quem-joga li.mais { padding-left: 10px; }
+/* O rosto de cada um, pequeno (avatar.js). */
+.quem-joga .avatar-ficha { width: 24px; height: 24px; font-size: 12px; flex: none; }
+/* Quem joga com conta: a ficha inteira abre o cartãozinho do perfil. */
+.quem-joga .ficha-perfil {
+  display: inline-flex; align-items: center; gap: 6px; padding: 0; margin: 0;
+  background: none; border: 0; color: inherit; font: inherit; cursor: pointer;
+}
+.quem-joga li:has(.ficha-perfil):hover { border-color: var(--destaque); color: var(--texto); }
+/* Na sala de espera, as fichas ficam maiores: é a tela toda. */
+.quem-joga-espera li { font-size: 15px; padding: 4px 14px 4px 4px; }
+.quem-joga-espera .avatar-ficha { width: 30px; height: 30px; font-size: 14px; }
+.quem-joga li.eu { color: var(--destaque); border-color: color-mix(in srgb, var(--destaque) 50%, transparent); }
+.quem-joga li.offline { opacity: 0.45; }
+.quem-joga li.mais { border-style: dashed; }
+
+/* O veredito: ícone grande, cor e um efeito por resultado. */
+.cartao-veredito { position: relative; text-align: center; padding: 26px 18px 22px; overflow: visible; }
+.icone-veredito {
+  width: 76px; height: 76px; margin: 0 auto 10px; border-radius: 50%;
+  display: grid; place-items: center; font-size: 40px; font-weight: 800;
+  background: var(--superficie); border: 2px solid var(--borda); color: var(--texto-fraco);
+}
+.cartao-veredito[data-tipo="acertou"] { border-color: color-mix(in srgb, var(--sucesso) 55%, transparent); background: color-mix(in srgb, var(--sucesso) 10%, var(--superficie)); }
+.cartao-veredito[data-tipo="acertou"] .icone-veredito { background: var(--sucesso); border-color: var(--sucesso); color: #0b1a12; }
+.cartao-veredito[data-tipo="errou"],
+.cartao-veredito[data-tipo="sem-resposta"] { border-color: color-mix(in srgb, var(--erro) 50%, transparent); background: color-mix(in srgb, var(--erro) 8%, var(--superficie)); }
+.cartao-veredito[data-tipo="errou"] .icone-veredito { background: var(--erro); border-color: var(--erro); color: #fff; }
+.cartao-veredito[data-tipo="sem-resposta"] .icone-veredito { color: var(--erro); border-color: var(--erro); }
+.resposta-certa { margin-top: 8px; font-size: 17px; color: var(--texto); }
+.cartao-veredito[data-tipo="acertou"] .resposta-certa { color: var(--sucesso); font-weight: 600; }
+.acertaram { text-align: center; color: var(--texto-fraco); margin: 16px 0 10px; }
+.placar-no-fim { text-align: center; color: var(--texto-fraco); font-size: 13px; margin-top: 18px; }
+#tela-resultado .quem-joga { justify-content: center; }
+/* Quem está na sala, embaixo do veredito: com respiro, e um rótulo. */
+.na-sala-resultado { margin-top: 26px; }
+.rotulo-presenca {
+  text-align: center; margin: 0 0 10px; font-size: 12px; font-weight: 700;
+  letter-spacing: 0.08em; text-transform: uppercase; color: var(--texto-fraco);
+}
+/* Nome comprido não estica a ficha: corta com reticências. */
+.quem-joga .nome-ficha { max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.quem-joga li.eu .nome-ficha { font-weight: 600; }
+
+.cartao-veredito.animar[data-tipo="acertou"] .icone-veredito { animation: pulo-acerto 0.55s cubic-bezier(0.2, 0.9, 0.3, 1.4); }
+.cartao-veredito.animar[data-tipo="errou"],
+.cartao-veredito.animar[data-tipo="sem-resposta"] { animation: tremido-erro 0.45s ease-in-out; }
+.cartao-veredito.animar[data-tipo="assistiu"] .icone-veredito { animation: pulo-acerto 0.45s ease-out; }
+
+@keyframes pulo-acerto {
+  0% { transform: scale(0.3); opacity: 0; }
+  60% { transform: scale(1.18); opacity: 1; }
+  100% { transform: scale(1); }
+}
+@keyframes tremido-erro {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-10px); }
+  40% { transform: translateX(9px); }
+  60% { transform: translateX(-6px); }
+  80% { transform: translateX(4px); }
+}
+
+/* Confetes do acerto: saem do ícone para os lados. */
+.confete {
+  position: absolute; left: 50%; top: 64px; width: 8px; height: 8px; border-radius: 2px;
+  pointer-events: none; animation: confete 0.85s ease-out forwards;
+}
+@keyframes confete {
+  0% { transform: translate(-50%, -50%) scale(1); opacity: 1; }
+  100% { transform: translate(calc(-50% + var(--x)), calc(-50% + var(--y))) rotate(220deg) scale(0.6); opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cartao-veredito.animar, .cartao-veredito.animar .icone-veredito { animation: none !important; }
+}

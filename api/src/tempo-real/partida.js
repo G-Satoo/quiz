@@ -15,10 +15,10 @@
 //      correta. Mandar e "esconder na tela" seria entregar o
 //      gabarito para quem abrir o inspetor do navegador.
 //
-//   3. PRIMEIRA RESPOSTA É A QUE VALE.
-//      Garantido por HSETNX no Redis, não por um "if" no
-//      JavaScript — duas mensagens que chegam juntas atravessam
-//      um "if".
+//   3. DÁ PARA TROCAR DE RESPOSTA ATÉ A PERGUNTA FECHAR.
+//      Vale a última escolha, e o tempo dela para os pontos de
+//      velocidade. Trocar não ensina nada: se acertou, só se sabe
+//      quando a pergunta fecha — para todo mundo ao mesmo tempo.
 //
 // LIMITAÇÃO CONHECIDA (fase 4): o fechamento automático da
 // pergunta é um setTimeout deste processo. Se o servidor
@@ -196,6 +196,12 @@ export async function responder(codigo, jogadorId, alternativaId) {
   const alternativa = pergunta.alternativas.find((a) => a.id === alternativaId);
   if (!alternativa) return { aceita: false, motivo: "alternativa-invalida" };
 
+  // Chegou no meio desta pergunta: assiste a ela e responde a próxima.
+  // Responder agora seria jogar com o cronômetro dos outros já correndo.
+  if (await salas.ehEspectador(codigo, jogadorId, indice)) {
+    return { aceita: false, motivo: "espectador" };
+  }
+
   // Aqui mora a regra 1. O cliente pode jurar que respondeu a
   // tempo; quem mede é este cálculo, contra a hora que ESTE
   // servidor carimbou quando abriu a pergunta.
@@ -209,9 +215,9 @@ export async function responder(codigo, jogadorId, alternativaId) {
     decorridoMs
   });
 
-  if (!primeira) return { aceita: false, motivo: "ja-respondeu" };
-
-  return { aceita: true };
+  // `trocou`: já tinha respondido e mudou de ideia. Não conta de novo
+  // em "quantos já responderam".
+  return { aceita: true, trocou: !primeira };
 }
 
 /**
@@ -322,8 +328,12 @@ function distribuir(pergunta, respostas) {
  * Devolve as mensagens na ordem em que a tela as espera (a mesma
  * do fechamento: o veredito pessoal antes do resultado da sala).
  * Na sala de espera e depois do fim, não há o que mandar.
+ *
+ * `novo`: a pessoa não estava na partida (chegou agora). No meio de
+ * uma pergunta, ela ASSISTE a essa pergunta e responde a próxima; no
+ * resultado, vê o resultado e joga a seguinte.
  */
-export async function situacaoParaQuemVolta(codigo, jogadorId) {
+export async function situacaoParaQuemVolta(codigo, jogadorId, { novo = false } = {}) {
   const { fase, indice, inicioMs } = await salas.lerPerguntaAberta(codigo);
   if ((fase !== "pergunta" && fase !== "resultado") || indice === null) return [];
 
@@ -335,6 +345,11 @@ export async function situacaoParaQuemVolta(codigo, jogadorId) {
   const minha = respostas.find((r) => r.jogadorId === jogadorId);
 
   if (fase === "pergunta") {
+    // Chegou agora (ou já tinha chegado nesta mesma pergunta e
+    // recarregou): só assiste a esta.
+    if (novo) await salas.marcarEspectador(codigo, jogadorId, indice);
+    const espectador = novo || await salas.ehEspectador(codigo, jogadorId, indice);
+
     // O tempo que SOBRA, e não o da pergunta inteira: o cronômetro
     // da tela tem de zerar junto com o do servidor.
     const restanteMs = pergunta.segundos * 1000 - (Date.now() - inicioMs);
@@ -344,7 +359,8 @@ export async function situacaoParaQuemVolta(codigo, jogadorId) {
       // Já tinha respondido antes de cair: a tela marca a escolha
       // e trava, em vez de oferecer uma segunda resposta que o
       // servidor recusaria.
-      suaResposta: minha?.alternativaId ?? null
+      suaResposta: minha?.alternativaId ?? null,
+      espectador
     }];
     if (minha) mensagens.push({ tipo: "resposta-recebida" });
     return mensagens;
@@ -361,6 +377,9 @@ export async function situacaoParaQuemVolta(codigo, jogadorId) {
   mensagens.push({
     tipo: "resultado",
     indice,
+    // Não jogou esta (chegou agora, ou chegou no meio dela): a tela diz
+    // "a próxima é sua" em vez de "você não respondeu".
+    assistiu: !minha && (novo || await salas.ehEspectador(codigo, jogadorId, indice)),
     ultima: indice === perguntas.length - 1,
     alternativaCorretaId: pergunta.alternativas.find((a) => a.correta).id,
     distribuicao: distribuir(pergunta, respostas),
@@ -396,6 +415,19 @@ export async function descartarPerguntaAberta(codigo) {
   }
 }
 
+/**
+ * Quantas pessoas podem responder a pergunta que está no ar: todos,
+ * menos quem chegou no meio dela. É contra esse número que se decide
+ * "todo mundo já respondeu" — senão a pergunta ficaria esperando quem
+ * não pode responder.
+ */
+export async function quantosRespondem(codigo) {
+  const { indice } = await salas.lerPerguntaAberta(codigo);
+  const todos = (await salas.listarJogadores(codigo)).length;
+  if (indice === null) return todos;
+  return todos - (await salas.contarEspectadores(codigo, indice));
+}
+
 /** Quantas pessoas já responderam a pergunta que está no ar. */
 export async function contarRespostas(codigo) {
   const { indice } = await salas.lerPerguntaAberta(codigo);
@@ -422,7 +454,9 @@ export function esquecerCronometro(codigo) {
  * ON CONFLICT DO NOTHING: se o fim for processado duas vezes, a
  * segunda não duplica ninguém.
  */
-export async function gravarResultados(codigo, quizId, placar, contas = {}) {
+// `chavePartida` é o código da sala na primeira partida dela, e
+// "código-2", "código-3"... nas seguintes (ver salas.chaveDaPartida).
+export async function gravarResultados(chavePartida, quizId, placar, contas = {}) {
   if (placar.length === 0) return;
 
   const linhas = placar.map((jogador, i) => ({
@@ -462,7 +496,7 @@ export async function gravarResultados(codigo, quizId, placar, contas = {}) {
          AS x(id text, apelido text, pontos int, posicao int, usuario_id int)
        LEFT JOIN quizzes q ON q.id = $1
      ON CONFLICT (sala, jogador_id) DO NOTHING`,
-    [quizId, codigo, JSON.stringify(linhas)]
+    [quizId, chavePartida, JSON.stringify(linhas)]
   );
 }
 
@@ -476,7 +510,7 @@ export async function gravarResultados(codigo, quizId, placar, contas = {}) {
  *
  * Votar de novo troca a nota em vez de somar outra.
  */
-export async function avaliar(codigo, jogadorId, nota) {
+export async function avaliar(chavePartida, jogadorId, nota) {
   if (!Number.isInteger(nota) || nota < 1 || nota > 5) {
     return { aceita: false, motivo: "nota-invalida" };
   }
@@ -489,7 +523,7 @@ export async function avaliar(codigo, jogadorId, nota) {
      ON CONFLICT (sala, jogador_id)
        DO UPDATE SET nota = EXCLUDED.nota, avaliado_em = now()
      RETURNING nota`,
-    [codigo, jogadorId, nota]
+    [chavePartida, jogadorId, nota]
   );
 
   if (rows.length === 0) return { aceita: false, motivo: "partida-nao-terminou" };

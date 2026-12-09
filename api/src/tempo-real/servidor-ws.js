@@ -53,6 +53,8 @@ import { WebSocketServer } from "ws";
 
 import { pool } from "../../db/pool.js";
 import { lerSessao, NOME_COOKIE } from "../servicos/sessao.js";
+import { conferirSenha } from "../servicos/senha.js";
+import { redis } from "../redis.js";
 import { normalizarCodigo } from "../util/codigo.js";
 import * as salas from "./salas.js";
 import * as partida from "./partida.js";
@@ -133,8 +135,41 @@ function entregarLocal(codigo, mensagem, alvo) {
 async function transmitirJogadores(codigo) {
   transmitir(codigo, {
     tipo: "jogadores",
-    jogadores: await salas.listarJogadores(codigo)
+    jogadores: await jogadoresComRosto(codigo)
   });
+}
+
+/**
+ * A lista da sala com o rosto de cada um, como o autor no catálogo:
+ * quem joga com conta leva a foto, a cor e o id do perfil (a tela
+ * abre o cartãozinho dele). Quem joga sem conta — ou escolheu
+ * aparecer como anônimo — leva só o apelido.
+ *
+ * Banco fora do ar não derruba a lista: vai sem os rostos.
+ */
+async function jogadoresComRosto(codigo) {
+  const [jogadores, contas] = await Promise.all([salas.listarJogadores(codigo), salas.lerContas(codigo)]);
+  const ids = [...new Set(Object.values(contas))];
+  if (ids.length === 0) return jogadores;
+
+  try {
+    const { rows } = await pool.query(
+      `SELECT u.id, u.cor, u.anonimo,
+              (SELECT '/api/usuarios/' || f.usuario_id || '/foto?v=' || floor(extract(epoch FROM f.enviada_em))::bigint
+                 FROM fotos_perfil f WHERE f.usuario_id = u.id) AS foto
+         FROM usuarios u WHERE u.id = ANY($1)`,
+      [ids]
+    );
+    const porId = new Map(rows.map((r) => [r.id, r]));
+    return jogadores.map((jogador) => {
+      const conta = porId.get(contas[jogador.id]);
+      if (!conta || conta.anonimo) return jogador;
+      return { ...jogador, usuarioId: conta.id, foto: conta.foto, cor: conta.cor };
+    });
+  } catch (erro) {
+    console.error("Não consegui ler os perfis da sala", codigo, erro.message);
+    return jogadores;
+  }
 }
 
 function recusar(socket, codigo, mensagem) {
@@ -211,6 +246,7 @@ export function pendurarWebSocket(servidorHttp) {
 
     wss.handleUpgrade(requisicao, socket, cabeca, (ws) => {
       ws.usuarioId = usuarioId; // null para quem não está logado
+      ws.ip = ipDe(requisicao); // para limitar tentativas de senha de sala
       wss.emit("connection", ws, requisicao);
     });
   });
@@ -376,6 +412,8 @@ async function tratar(socket, mensagem) {
       return proxima(socket);
     case "encerrar-partida":
       return encerrarPartida(socket);
+    case "nova-partida":
+      return novaPartida(socket);
     case "avaliar":
       return avaliar(socket, mensagem);
     default:
@@ -412,7 +450,7 @@ async function apresentar(socket, { codigo: bruto }) {
     tipo: "bem-vindo",
     papel: "apresentador",
     sala: { codigo, titulo: sala.titulo, fase: sala.fase },
-    jogadores: await salas.listarJogadores(codigo),
+    jogadores: await jogadoresComRosto(codigo),
     placar: await salas.lerPlacar(codigo)
   });
 }
@@ -459,7 +497,34 @@ function nomeLivre(base, jogadores) {
  * recebeu antes. Sem isso, a reconexão seria recusada por
  * "apelido em uso" — pelo próprio jogador que acabou de cair.
  */
-async function entrar(socket, { codigo: bruto, apelido, jogadorId: anterior }) {
+/**
+ * O IP de quem conectou. Atrás de proxy (CONFIAR_PROXY, como no
+ * Express), vale o último endereço do X-Forwarded-For — o que o
+ * proxy anotou; os anteriores, o cliente poderia inventar.
+ */
+function ipDe(requisicao) {
+  if (process.env.CONFIAR_PROXY === "true") {
+    const encaminhado = requisicao.headers["x-forwarded-for"];
+    if (encaminhado) return encaminhado.split(",").at(-1).trim();
+  }
+  return requisicao.socket.remoteAddress ?? "desconhecido";
+}
+
+// Senha de sala errada: no máximo tantas por IP nesta janela. Sem
+// isto, abrir uma conexão por tentativa adivinharia a senha no braço.
+const MAX_ERROS_SENHA = 10;
+const JANELA_ERROS_SENHA = 10 * 60;
+
+async function errosDeSenha(ip) {
+  return Number((await redis.get(`limite:senha-sala-ws:${ip}`)) ?? 0);
+}
+
+async function anotarErroDeSenha(ip) {
+  const chave = `limite:senha-sala-ws:${ip}`;
+  await redis.multi().incr(chave).expire(chave, JANELA_ERROS_SENHA, "NX").exec();
+}
+
+async function entrar(socket, { codigo: bruto, apelido, jogadorId: anterior, senha }) {
   if (socket.sala) return recusar(socket, "ja-entrou", "Esta conexão já está numa sala");
 
   const codigo = normalizarCodigo(bruto);
@@ -507,6 +572,23 @@ async function entrar(socket, { codigo: bruto, apelido, jogadorId: anterior }) {
   const idLivre = typeof anterior === "string" && /^[0-9a-f-]{36}$/.test(anterior) && !jogadores.some((j) => j.id === anterior);
 
   const jogadorId = jaEstava ? jaEstava.id : idLivre ? anterior : randomUUID();
+
+  // Sala privada: quem chega precisa da senha — venha pelo lobby, pelo
+  // código ou pelo QR. O código só ajuda a achar a sala. Quem já está
+  // nela (caiu e voltou) não digita de novo.
+  if (!salaAntes.publica && salaAntes.senhaHash && !jaEstava) {
+    if ((await errosDeSenha(socket.ip)) >= MAX_ERROS_SENHA) {
+      return recusar(socket, "muitas-tentativas", "Muitas tentativas de senha. Espere alguns minutos e tente de novo.");
+    }
+    const digitada = typeof senha === "string" ? senha.trim() : "";
+    if (!digitada) {
+      return recusar(socket, "senha-necessaria", "Esta sala é privada: digite a senha que o organizador passou.");
+    }
+    if (!(await conferirSenha(digitada, salaAntes.senhaHash))) {
+      await anotarErroDeSenha(socket.ip);
+      return recusar(socket, "senha-incorreta", "Senha incorreta");
+    }
+  }
 
   // Nome repetido na sala, para quem entra COM CONTA. O nome da conta
   // não é escolha da pessoa (não dá para "tentar outro"), então em vez
@@ -562,10 +644,10 @@ async function entrar(socket, { codigo: bruto, apelido, jogadorId: anterior }) {
   await transmitirJogadores(codigo);
 
   // Partida andando: a pergunta no ar (com o tempo que sobra) ou o
-  // resultado na tela. Vale para quem volta e para quem chega
-  // atrasado — os dois estariam olhando para uma tela parada até a
-  // próxima pergunta.
-  for (const mensagem of await partida.situacaoParaQuemVolta(codigo, jogadorId)) {
+  // resultado na tela. Quem volta continua de onde estava; quem chega
+  // agora assiste à pergunta no ar e joga a partir da próxima.
+  const novo = !jaEstava;
+  for (const mensagem of await partida.situacaoParaQuemVolta(codigo, jogadorId, { novo })) {
     enviar(socket, mensagem);
   }
 }
@@ -716,6 +798,8 @@ async function abrirPerguntaDaSala(codigo, indice) {
 async function terminarPartida(codigo) {
   await salas.mudarFase(codigo, "encerrada");
   const placar = await salas.lerPlacar(codigo);
+  const sala = await salas.ler(codigo);
+  const chave = salas.chaveDaPartida(sala);
 
   // Grava ANTES de anunciar o fim: a tela final oferece as
   // estrelas de avaliação, e a avaliação exige o resultado
@@ -726,14 +810,38 @@ async function terminarPartida(codigo) {
   // ranking de uma partida é ruim; travar 30 pessoas numa tela
   // sem fim é pior.
   try {
-    const sala = await salas.ler(codigo);
     const contas = await salas.lerContas(codigo);
-    await partida.gravarResultados(codigo, sala.quizId, placar, contas);
+    await partida.gravarResultados(chave, sala.quizId, placar, contas);
+    await salas.marcarUltimaPartida(codigo, chave);
   } catch (erro) {
     console.error("Não consegui gravar o resultado da partida", codigo, erro);
   }
 
   transmitir(codigo, { tipo: "fim", placar });
+
+  // A sala não acaba com a partida: volta para a espera. As telas
+  // continuam no pódio (a mensagem acima já levou o placar), o lobby
+  // passa a mostrá-la "na espera", quem chega cai na sala de espera,
+  // e quem apresenta pode começar outra com quem ficou.
+  await salas.voltarParaEspera(codigo);
+  await transmitirJogadores(codigo);
+}
+
+/**
+ * Quem apresenta leva todo mundo do pódio de volta à sala de espera,
+ * para começar outra partida na mesma sala.
+ */
+async function novaPartida(socket) {
+  if (!exigirApresentador(socket)) return;
+
+  const sala = await salas.ler(socket.sala);
+  if (!sala) return recusar(socket, "sala-inexistente", "Sala não encontrada");
+  if (sala.fase !== "aguardando") {
+    return enviar(socket, { tipo: "erro", codigo: "partida-andando", mensagem: "A partida ainda está em andamento" });
+  }
+
+  transmitir(socket.sala, { tipo: "sala-de-espera" });
+  await transmitirJogadores(socket.sala);
 }
 
 /**
@@ -775,7 +883,8 @@ async function responder(socket, { alternativaId }) {
       "nao-ha-pergunta-aberta": "Não há pergunta aberta agora",
       "alternativa-invalida": "Alternativa inválida",
       "tempo-esgotado": "O tempo acabou",
-      "ja-respondeu": "Você já respondeu esta pergunta"
+      "ja-respondeu": "Você já respondeu esta pergunta",
+      espectador: "Você chegou no meio desta pergunta: a próxima é sua"
     };
 
     // Erro de regra do jogo não derruba a conexão: a pessoa segue
@@ -788,11 +897,16 @@ async function responder(socket, { alternativaId }) {
   }
 
   // Confirmação de recebimento — e NÃO se acertou. Saber na hora
-  // permitiria avisar o colega do lado.
-  enviar(socket, { tipo: "resposta-recebida" });
+  // permitiria avisar o colega do lado. Vai junto qual ficou valendo,
+  // para a tela marcar a escolha certa depois de uma troca.
+  enviar(socket, { tipo: "resposta-recebida", alternativaId });
+
+  // Trocou de resposta: o número de quem respondeu não muda.
+  if (resultado.trocou) return;
 
   const quantos = await partida.contarRespostas(socket.sala);
-  const total = (await salas.listarJogadores(socket.sala)).length;
+  // Quem chegou no meio desta pergunta só assiste: não entra na conta.
+  const total = await partida.quantosRespondem(socket.sala);
 
   // Só o apresentador usa o contador, mas a mensagem vai para a
   // sala inteira: ela precisa atravessar as instâncias, e filtrar
@@ -840,7 +954,9 @@ async function avaliar(socket, { nota }) {
     return recusar(socket, "nao-autorizado", "Entre na sala primeiro");
   }
 
-  const resultado = await partida.avaliar(socket.sala, socket.jogadorId, nota);
+  // As estrelas avaliam a última partida terminada nesta sala.
+  const sala = await salas.ler(socket.sala);
+  const resultado = await partida.avaliar(sala?.ultimaPartida ?? socket.sala, socket.jogadorId, nota);
 
   if (!resultado.aceita) {
     const mensagens = {

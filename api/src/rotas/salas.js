@@ -18,9 +18,155 @@ import { exigirLogin, loginOpcional } from "../middlewares/autenticacao.js";
 import { limitar } from "../middlewares/limite.js";
 import { gerarCodigo, normalizarCodigo } from "../util/codigo.js";
 import { lerInteiro, MIN_PERGUNTAS, MIN_SEGUNDOS, MAX_SEGUNDOS } from "../util/validacao.js";
+import { conferirSenha, gerarHash } from "../servicos/senha.js";
 import * as salas from "../tempo-real/salas.js";
 
 const router = Router();
+
+/**
+ * GET /api/salas
+ *
+ * O lobby: as salas abertas agora, para achar uma sem precisar do
+ * código. Pública, sem login — quem procura sala para jogar
+ * normalmente ainda nem entrou.
+ *
+ * O que NÃO sai daqui:
+ *   - o código de sala privada (ele entra direto, sem senha);
+ *   - o título de quiz fora do catálogo (a moderação não viu);
+ *   - o nome de quem apresenta, se a pessoa escolheu ser anônima;
+ *   - sala cujo apresentador saiu (ela vai fechar) ou que já terminou.
+ */
+router.get(
+  "/",
+  loginOpcional,
+  limitar({ nome: "lobby", max: 120, janela: 60 }),
+  async (req, res, next) => {
+    try {
+      const abertas = (await salas.listarLobby()).filter(
+        (s) => s.fase !== "encerrada" && !s.apresentadorAusenteDesde
+      );
+
+      const quizIds = [...new Set(abertas.filter((s) => s.noCatalogo).map((s) => s.quizId))];
+      const pessoas = [...new Set(abertas.map((s) => s.apresentadorId))];
+
+      const [{ rows: quizzes }, { rows: usuarios }] = await Promise.all([
+        // A capa vai pelo mesmo endereço do catálogo, com a versão para
+        // o navegador não mostrar uma capa velha do cache.
+        pool.query(
+          `SELECT q.id, q.categoria, q.tema, q.etiquetas,
+                  (CASE WHEN c.quiz_id IS NOT NULL
+                        THEN '/api/quizzes/' || q.id || '/capa?v=' || q.versao END) AS imagem_url
+             FROM quizzes q
+             LEFT JOIN capas c ON c.quiz_id = q.id
+            WHERE q.id = ANY($1) AND q.situacao = 'publicado'`,
+          [quizIds]
+        ),
+        pool.query("SELECT id, nome, anonimo FROM usuarios WHERE id = ANY($1)", [pessoas])
+      ]);
+      const quizPorId = new Map(quizzes.map((q) => [q.id, q]));
+      const pessoaPorId = new Map(usuarios.map((u) => [u.id, u]));
+
+      res.json({
+        salas: abertas.map((s) => {
+          // Saiu do catálogo depois de a sala abrir (tirado do ar por
+          // denúncia): a partir daí, o lobby o trata como os outros.
+          const quiz = s.noCatalogo ? quizPorId.get(s.quizId) : null;
+          const pessoa = pessoaPorId.get(s.apresentadorId);
+          return {
+            id: s.idLobby,
+            codigo: s.publica ? s.codigo : null,
+            publica: s.publica,
+            temSenha: Boolean(s.senhaHash),
+            titulo: quiz ? s.titulo : null,
+            quizId: quiz ? s.quizId : null,
+            categoria: quiz?.categoria ?? null,
+            // Para bater o olho e saber o tema: a capa (ou, sem ela, a
+            // tela desenha a da categoria) e o que entra na busca.
+            imagemUrl: quiz?.imagem_url ?? null,
+            tema: quiz?.tema ?? null,
+            etiquetas: quiz?.etiquetas ?? [],
+            apresentador: pessoa && !pessoa.anonimo ? pessoa.nome : null,
+            jogadores: s.jogadores,
+            limite: s.limite,
+            fase: s.fase,
+            pergunta: s.fase === "aguardando" || s.indice === null ? null : s.indice + 1,
+            totalPerguntas: s.totalPerguntas,
+            // Quem apresenta não entra como jogador na própria sala.
+            sua: Boolean(req.usuarioId) && req.usuarioId === s.apresentadorId
+          };
+        })
+      });
+    } catch (erro) {
+      next(erro);
+    }
+  }
+);
+
+/**
+ * POST /api/salas/lobby/:id/entrar
+ * body: { senha? }
+ *
+ * Troca uma sala do lobby pelo código dela, que é o que a tela do
+ * jogador usa para entrar. Pública devolve direto; privada só com a
+ * senha certa; privada sem senha, nunca (só entra quem tem o código).
+ *
+ * O limite por IP é o que impede adivinhar a senha no braço.
+ */
+router.post(
+  "/lobby/:id/entrar",
+  limitar({ nome: "senha-sala", max: 10, janela: 10 * 60 }),
+  async (req, res, next) => {
+    try {
+      const id = String(req.params.id);
+      const codigo = /^[0-9a-f-]{36}$/.test(id) ? await salas.codigoDoLobby(id) : null;
+      const sala = codigo ? await salas.ler(codigo) : null;
+
+      if (!sala || sala.fase === "encerrada") {
+        return res.status(404).json({ erro: "Essa sala não está mais aberta" });
+      }
+      if (sala.publica) return res.json({ codigo });
+
+      const senha = typeof req.body?.senha === "string" ? req.body.senha.trim() : "";
+      if (!senha || !(await conferirSenha(senha, sala.senhaHash ?? ""))) {
+        return res.status(403).json({ erro: "Senha incorreta" });
+      }
+
+      res.json({ codigo });
+    } catch (erro) {
+      next(erro);
+    }
+  }
+);
+
+/**
+ * POST /api/salas/:codigo/senha
+ * body: { senha }
+ *
+ * Confere a senha de uma sala privada antes de a tela levar a pessoa
+ * para a partida. Quem decide de verdade é a entrada pelo WebSocket,
+ * que confere de novo; isto é para o erro aparecer na própria janela.
+ * Mesmo limite por IP da entrada pelo lobby.
+ */
+router.post(
+  "/:codigo/senha",
+  limitar({ nome: "senha-sala", max: 10, janela: 10 * 60 }),
+  async (req, res, next) => {
+    try {
+      const codigo = normalizarCodigo(req.params.codigo);
+      const sala = codigo ? await salas.ler(codigo) : null;
+      if (!sala) return res.status(404).json({ erro: "Sala não encontrada" });
+      if (sala.publica) return res.json({ ok: true });
+
+      const senha = typeof req.body?.senha === "string" ? req.body.senha.trim() : "";
+      if (!senha || !(await conferirSenha(senha, sala.senhaHash ?? ""))) {
+        return res.status(403).json({ erro: "Senha incorreta" });
+      }
+      res.json({ ok: true });
+    } catch (erro) {
+      next(erro);
+    }
+  }
+);
 
 /**
  * GET /api/salas/:codigo
@@ -54,6 +200,8 @@ router.get(
           titulo: sala.titulo,
           fase: sala.fase,
           jogadores: (await salas.listarJogadores(codigo)).length,
+          // Privada: a tela pede a senha antes de entrar.
+          privada: !sala.publica,
           voce_apresenta: Boolean(req.usuarioId) && req.usuarioId === sala.apresentadorId
         }
       });
@@ -153,18 +301,37 @@ router.post(
       const { quantidade, segundos, erro: erroConfig } = lerConfiguracao(req.body, rows[0].perguntas);
       if (erroConfig) return res.status(400).json({ erro: erroConfig });
 
+      const { publica, senha, erro: erroAcesso } = lerAcesso(req.body, publicado);
+      if (erroAcesso) return res.status(400).json({ erro: erroAcesso });
+
+      // Quantas pessoas cabem. Em branco, o máximo do site.
+      const vazioLimite = [undefined, null, ""].includes(req.body?.limite);
+      const limite = vazioLimite ? salas.MAX_JOGADORES : Number(req.body.limite);
+      if (!Number.isInteger(limite) || limite < salas.MIN_LIMITE || limite > salas.MAX_JOGADORES) {
+        return res.status(400).json({
+          erro: `O limite de jogadores vai de ${salas.MIN_LIMITE} a ${salas.MAX_JOGADORES}.`
+        });
+      }
+
       const codigo = await sortearCodigoLivre({
         quizId,
         quantidade,
         segundos,
         apresentadorId: req.usuarioId,
-        titulo: rows[0].titulo
+        titulo: rows[0].titulo,
+        publica,
+        senhaHash: senha ? await gerarHash(senha) : null,
+        noCatalogo: publicado,
+        limite
       });
 
       res.status(201).json({
         sala: {
           codigo,
           titulo: rows[0].titulo,
+          publica,
+          temSenha: Boolean(senha),
+          limite,
           // Quantas vão de fato para a partida, não quantas o quiz tem.
           perguntas: quantidade ?? rows[0].perguntas,
           segundos,
@@ -218,6 +385,50 @@ function lerConfiguracao(corpo, disponiveis) {
 
   return { quantidade, segundos };
 }
+
+/**
+ * Quem pode entrar: { publica, senha }.
+ *
+ * Pública: qualquer um entra, pelo lobby, pelo código ou pelo QR.
+ * Privada: SEMPRE com senha, por qualquer caminho — o código serve
+ * para achar a sala depressa, não para pular a senha.
+ *
+ * Sem `publica` no corpo: pública, se o quiz está no catálogo.
+ *
+ * Quiz fora do catálogo (rascunho, recusado) só abre sala privada:
+ * o lobby é uma vitrine, e por ela passaria um título que a
+ * moderação nunca viu.
+ */
+function lerAcesso(corpo, publicado) {
+  const publica = corpo?.publica === undefined ? publicado : corpo.publica === true;
+  const bruta = corpo?.senha;
+  const senha = typeof bruta === "string" ? bruta.trim() : "";
+
+  if (bruta !== undefined && bruta !== null && typeof bruta !== "string") {
+    return { erro: "Senha inválida" };
+  }
+  if (publica && !publicado) {
+    return { erro: "Quiz fora do catálogo só abre sala privada. Envie para aprovação para abrir uma sala pública." };
+  }
+  if (publica && senha) {
+    return { erro: "Sala pública não tem senha. Para pedir senha, abra uma sala privada." };
+  }
+  if (!publica && !senha) {
+    return {
+      erro: publicado
+        ? "Sala privada precisa de senha: é ela que deixa entrar, pelo lobby ou pelo código."
+        : "Quiz fora do catálogo abre sala privada, e sala privada precisa de senha."
+    };
+  }
+  if (senha && (senha.length < SENHA_SALA_MIN || senha.length > SENHA_SALA_MAX)) {
+    return { erro: `A senha da sala precisa ter de ${SENHA_SALA_MIN} a ${SENHA_SALA_MAX} caracteres.` };
+  }
+
+  return { publica, senha: senha || null };
+}
+
+const SENHA_SALA_MIN = 4;
+const SENHA_SALA_MAX = 40;
 
 async function sortearCodigoLivre(dados, tentativas = 5) {
   for (let i = 0; i < tentativas; i++) {

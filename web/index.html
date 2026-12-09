@@ -33,14 +33,12 @@
   <div class="topo topo-site">
     <a class="marca" href="index.html">quiz<span>.</span></a>
 
-    <form class="codigo-topo" id="codigo-topo" autocomplete="off">
+    <!-- As salas abertas agora, numa tela própria. Entrar com o código
+         do telão é uma opção de lá. -->
+    <a class="botao-salas" id="botao-salas" href="#salas">
       <span class="ponto-vivo" aria-hidden="true"></span>
-      <input id="codigo-rapido" maxlength="6" placeholder="Código da sala"
-             aria-label="Código da sala" autocapitalize="characters" spellcheck="false">
-      <button type="submit" aria-label="Entrar na sala">
-        <span class="rotulo-longo">Entrar</span> →
-      </button>
-    </form>
+      Salas abertas
+    </a>
 
     <!-- "+ Novo quiz" à vista, ao lado da conta: criar é a ação
          principal de quem tem conta, não pode ficar dentro de menu. -->
@@ -91,6 +89,13 @@
         <input id="campo-apelido" maxlength="20" autocomplete="off" required>
       </div>
       <p class="entrando-como escondido" id="entrando-como"></p>
+
+      <!-- Sala privada: a senha, por qualquer caminho. Aparece quando o
+           código é de uma sala privada. -->
+      <div id="bloco-senha-sala" class="escondido">
+        <label for="campo-senha-sala">Senha da sala</label>
+        <input id="campo-senha-sala" type="password" maxlength="40" autocomplete="off">
+      </div>
 
       <button type="submit" class="largo" id="botao-entrar-sala">Entrar na sala</button>
 
@@ -255,6 +260,27 @@
       </div>
     </section>
 
+    <!-- Salas abertas: o lobby (lobby.js). Abre pelo botão do topo, e
+         pelo endereço index.html#salas. -->
+    <section id="tela-salas" class="escondido">
+      <div class="cabeca-salas">
+        <div>
+          <h1>Salas abertas</h1>
+          <p class="subtitulo">Escolha uma sala para jogar. Está vendo o telão? Entre direto com o código.</p>
+        </div>
+        <button type="button" class="discreto botao-codigo" id="botao-codigo">
+          <span class="cerquilha" aria-hidden="true">#</span> Entrar com código
+        </button>
+      </div>
+      <!-- Filtra o que já está na tela, enquanto se digita. -->
+      <input type="search" id="busca-salas" class="busca-catalogo" maxlength="80"
+             placeholder="Buscar sala por quiz, tema ou quem apresenta" aria-label="Buscar sala">
+      <div id="lobby"></div>
+      <p class="rodape-voltar">
+        <a href="index.html" class="botao-voltar" id="voltar-das-salas"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg><span>Voltar ao catálogo</span></a>
+      </p>
+    </section>
+
     <!-- 3. Sala de espera -->
     <section id="tela-espera" class="escondido">
       <div class="cartao painel-codigo">
@@ -267,6 +293,7 @@
              código já preenchido. -->
         <div class="qr-sala" id="qr-sala" aria-label="QR code para entrar na sala"></div>
         <div class="legenda-qr">ou aponte a câmera do celular</div>
+        <div class="acesso-sala" id="acesso-sala"></div>
       </div>
 
       <div style="display:flex;align-items:center;gap:16px;margin:24px 0 10px">
@@ -274,7 +301,7 @@
         <button id="botao-comecar" disabled>Começar partida</button>
       </div>
 
-      <div class="contagem"><strong id="total">0</strong> jogador(es)</div>
+      <div class="contagem"><strong id="total">0</strong><span id="limite-telao"></span> jogador(es)</div>
       <ul class="jogadores" id="lista"></ul>
       <div id="ninguem" class="vazio">Ninguém ainda. Projete esta tela e espere.</div>
     </section>
@@ -310,8 +337,10 @@
         <ul class="alternativas" id="distribuicao"></ul>
       </div>
 
-      <h2>Placar</h2>
-      <ol class="placar" id="placar"></ol>
+      <!-- Só qual era a certa. Nem placar nem quantos escolheram cada
+           uma: entre as perguntas, isso mostraria quem acertou e quem
+           errou. O placar sai no fim. -->
+      <p class="acertaram">O placar sai no fim da partida.</p>
 
       <div style="display:flex;align-items:center;gap:16px;margin-top:20px">
         <button id="botao-proxima">Próxima pergunta</button>
@@ -325,9 +354,14 @@
       <h1>Fim da partida</h1>
       <div class="podio" id="podio"></div>
       <ol class="placar" id="placar-final"></ol>
-      <button class="discreto" style="margin-top:24px" onclick="location.reload()">
-        Voltar ao início
-      </button>
+      <!-- A sala continua aberta depois do pódio: dá para jogar de novo
+           com quem ficou (e com quem chegar na sala de espera). -->
+      <div style="display:flex;gap:12px;flex-wrap:wrap;margin-top:24px">
+        <button type="button" id="botao-nova-partida">Nova partida nesta sala</button>
+        <button class="discreto" onclick="location.reload()">
+          Voltar ao início
+        </button>
+      </div>
     </section>
   </div>
 
@@ -350,20 +384,29 @@
 
 import { criarConexao, pintarEstado } from "./conexao.js";
 import { artePorCategoria, coresDaCategoria } from "./capas.js";
-import { SEM_AUTOR, fundoDoPerfil, montarAvatar, montarAvatarSemRosto } from "./avatar.js";
+import { SEM_AUTOR, montarAvatar, montarAvatarSemRosto } from "./avatar.js";
 import { confirmar, confirmarCopia } from "./confirmar.js";
 import { vigiarNome } from "./nome-livre.js";
 import { montarPodio } from "./podio.js";
 import { chipsDoQuiz } from "./info-card.js";
 import { abrirModeracao, contarFila } from "./moderacao.js";
 import { montarSininho } from "./sininho.js";
+import { montarLobby } from "./lobby.js";
+import { abrirCartaoPessoa } from "./cartao-pessoa.js";
 
 const $ = (id) => document.getElementById(id);
 
-const telas = ["login", "quizzes", "espera", "pergunta", "resultado", "fim"];
+const telas = ["login", "quizzes", "salas", "espera", "pergunta", "resultado", "fim"];
 const mostrar = (nome) => {
+  const saindoDasSalas = nome !== "salas" && !$("tela-salas").classList.contains("escondido");
   for (const tela of telas) {
     $(`tela-${tela}`).classList.toggle("escondido", tela !== nome);
+  }
+  // O endereço acompanha: saiu da tela das salas, o #salas sai junto.
+  // Só ao SAIR dela — no carregamento, o catálogo aparece antes de a
+  // tela das salas abrir, e apagaria o pedido de quem chegou por #salas.
+  if (saindoDasSalas && location.hash === "#salas") {
+    history.replaceState(null, "", location.pathname + location.search);
   }
 };
 
@@ -380,6 +423,7 @@ let eu = null;
 let pendencia = null;
 
 let codigoSala = null;
+let jogadoresNaSala = 0;
 let quizDaSala = null;
 let cronometro = null;
 
@@ -618,173 +662,14 @@ function linhaDoAutor(quiz, classeExtra = "") {
   botao.addEventListener("click", (evento) => {
     // Senão o clique "atravessa" para o fechamento por clique fora.
     evento.stopPropagation();
-    abrirCartaoAutor(quiz, botao);
+    abrirCartaoPessoa(quiz.autor_id, botao, { meu: quiz.meu });
   });
 
   return botao;
 }
 
 // ----- Cartãozinho do autor -----
-
-// Um perfil não muda enquanto a página está aberta: clicar no mesmo
-// autor de novo não precisa perguntar ao servidor outra vez.
-const perfisCarregados = new Map();
-let ancoraDoCartao = null;
-
-function fecharCartaoAutor() {
-  $("cartao-autor").classList.add("escondido");
-  ancoraDoCartao = null;
-}
-
-/**
- * Põe o cartão logo abaixo do ícone (ou acima, se não couber), sem
- * sair da tela. No celular vira uma folha presa embaixo, que é onde
- * o polegar alcança.
- */
-function posicionarCartao() {
-  const caixa = $("cartao-autor");
-  if (!ancoraDoCartao) return;
-
-  if (innerWidth < 520) {
-    caixa.style.left = caixa.style.top = "";
-    caixa.classList.add("folha");
-    return;
-  }
-
-  caixa.classList.remove("folha");
-  const alvo = ancoraDoCartao.getBoundingClientRect();
-
-  // O ícone saiu da tela (rolagem): o cartão ficaria apontando
-  // para o nada.
-  if (alvo.bottom < 0 || alvo.top > innerHeight) return fecharCartaoAutor();
-  const largura = caixa.offsetWidth;
-  const altura = caixa.offsetHeight;
-
-  const esquerda = Math.min(Math.max(8, alvo.left + alvo.width / 2 - largura / 2), innerWidth - largura - 8);
-  let topo = alvo.bottom + 8;
-  if (topo + altura > innerHeight - 8) topo = Math.max(8, alvo.top - altura - 8);
-
-  caixa.style.left = `${esquerda}px`;
-  caixa.style.top = `${topo}px`;
-}
-
-function numeroDoCartao(valor, rotulo) {
-  const caixa = document.createElement("div");
-  caixa.className = "numero-cartao";
-  const forte = document.createElement("strong");
-  forte.textContent = valor;
-  const legenda = document.createElement("span");
-  legenda.textContent = rotulo;
-  caixa.append(forte, legenda);
-  return caixa;
-}
-
-async function abrirCartaoAutor(quiz, ancora) {
-  const caixa = $("cartao-autor");
-
-  // Clicar no mesmo ícone com o cartão aberto fecha.
-  if (ancoraDoCartao === ancora) return fecharCartaoAutor();
-
-  ancoraDoCartao = ancora;
-  caixa.replaceChildren(Object.assign(document.createElement("p"), {
-    className: "carregando-cartao",
-    textContent: "Carregando…"
-  }));
-  caixa.classList.remove("escondido");
-  posicionarCartao();
-
-  try {
-    let usuario = perfisCarregados.get(quiz.autor_id);
-    if (!usuario) {
-      ({ usuario } = await pedir("GET", `/api/usuarios/${quiz.autor_id}`));
-      perfisCarregados.set(quiz.autor_id, usuario);
-    }
-
-    // O usuário pode ter clicado em outro ícone enquanto carregava.
-    if (ancoraDoCartao !== ancora) return;
-
-    const avatar = montarAvatar(usuario.nome, "avatar avatar-cartao", usuario.foto, usuario.cor);
-
-    // A faixa do topo é o banner do perfil da pessoa: a imagem de
-    // fundo que ela escolheu, ou a cor dela.
-    const faixa = document.createElement("div");
-    faixa.className = "faixa-cartao";
-    faixa.style.background = fundoDoPerfil(usuario);
-
-    const bio = document.createElement("p");
-    bio.className = "bio-cartao";
-    bio.textContent = usuario.bio ?? "";
-    bio.hidden = !usuario.bio;
-
-    const nome = document.createElement("strong");
-    nome.className = "nome-cartao";
-    nome.textContent = usuario.nome; // texto, nunca innerHTML
-
-    const desde = document.createElement("span");
-    desde.className = "desde-cartao";
-    desde.textContent = "no quiz desde " +
-      new Date(usuario.criado_em).toLocaleDateString("pt-BR", { month: "long", year: "numeric" });
-
-    const numeros = document.createElement("div");
-    numeros.className = "numeros-cartao";
-    numeros.append(
-      numeroDoCartao(usuario.quizzes.toLocaleString("pt-BR"), "quizzes"),
-      numeroDoCartao(usuario.acessos.toLocaleString("pt-BR"), "acessos"),
-      numeroDoCartao(usuario.nota === null ? "—" : "★ " + usuario.nota.toFixed(1).replace(".", ","), "nota"),
-      numeroDoCartao(usuario.partidas.toLocaleString("pt-BR"), "partidas"),
-      numeroDoCartao(usuario.pontos.toLocaleString("pt-BR"), "pontos"),
-      numeroDoCartao(usuario.vitorias.toLocaleString("pt-BR"), "vitórias")
-    );
-
-    const extras = document.createElement("div");
-    extras.className = "extras-cartao";
-
-    if (usuario.quiz_destaque) {
-      const linha = document.createElement("p");
-      linha.append("Mais acessado: ");
-      const link = document.createElement("a");
-      link.href = `quiz.html?id=${usuario.quiz_destaque.id}`;
-      link.textContent = usuario.quiz_destaque.titulo;
-      linha.append(link);
-      extras.append(linha);
-    }
-
-    if (usuario.categoria_favorita) {
-      const linha = document.createElement("p");
-      linha.textContent = `Cria mais sobre: ${CATEGORIAS[usuario.categoria_favorita] ?? usuario.categoria_favorita}`;
-      extras.append(linha);
-    }
-
-    const verPerfil = document.createElement("a");
-    verPerfil.className = "ver-perfil";
-    verPerfil.href = quiz.meu ? "perfil.html" : `perfil.html?id=${usuario.id}`;
-    verPerfil.textContent = quiz.meu ? "Ver meu perfil" : "Ver perfil completo";
-
-    const corpo = document.createElement("div");
-    corpo.className = "corpo-cartao";
-    corpo.append(avatar, nome, bio, desde, numeros, extras, verPerfil);
-
-    caixa.replaceChildren(faixa, corpo);
-    posicionarCartao();
-  } catch (erro) {
-    if (ancoraDoCartao !== ancora) return;
-    caixa.replaceChildren(Object.assign(document.createElement("p"), {
-      className: "carregando-cartao",
-      textContent: erro.message
-    }));
-  }
-}
-
-// Fecha com clique fora ou Esc. Ao rolar, acompanha o ícone — e só
-// fecha se o ícone sair da tela.
-document.addEventListener("click", (evento) => {
-  if (ancoraDoCartao && !$("cartao-autor").contains(evento.target)) fecharCartaoAutor();
-});
-document.addEventListener("keydown", (evento) => {
-  if (evento.key === "Escape" && ancoraDoCartao) fecharCartaoAutor();
-});
-addEventListener("scroll", posicionarCartao, { passive: true });
-addEventListener("resize", posicionarCartao);
+// Mora em cartao-pessoa.js: a partida usa o mesmo, para quem está jogando.
 
 // ============================================================
 // Abrir sala e duplicar// ============================================================
@@ -896,6 +781,18 @@ function atenderPedidoDeApresentar() {
   const configuracao = {};
   if (parametrosDaUrl.get("quantidade")) configuracao.quantidade = Number(parametrosDaUrl.get("quantidade"));
   if (parametrosDaUrl.get("segundos")) configuracao.segundos = Number(parametrosDaUrl.get("segundos"));
+  if (parametrosDaUrl.get("limite")) configuracao.limite = Number(parametrosDaUrl.get("limite"));
+
+  // Quem pode entrar, escolhido na página do quiz. Vem pelo
+  // sessionStorage (a senha não passa pelo endereço) e é lido uma vez.
+  try {
+    const acesso = JSON.parse(sessionStorage.getItem("quiz-acesso-sala") ?? "null");
+    sessionStorage.removeItem("quiz-acesso-sala");
+    if (acesso) {
+      configuracao.publica = acesso.publica === true;
+      if (acesso.senha) configuracao.senha = acesso.senha;
+    }
+  } catch {}
 
   // abrirSala desabilita o botão que a chamou; aqui não há botão,
   // então vai um de mentira. Sem conta, ela mesma pede login.
@@ -932,9 +829,13 @@ async function atenderPedidoDeDenuncia() {
 const janela = $("janela-codigo");
 
 /** Abre a janela de entrar na sala, já com o código, se houver. */
-function abrirJanelaCodigo(codigo = "") {
+function abrirJanelaCodigo(codigo = "", { senha = "" } = {}) {
   $("erro-codigo").classList.add("escondido");
   if (codigo) $("campo-codigo").value = codigo;
+  // Vindo do lobby, a senha já foi conferida lá: vai junto, preenchida.
+  $("campo-senha-sala").value = senha;
+  $("bloco-senha-sala").classList.toggle("escondido", !senha);
+  if (codigo && !senha) mostrarSenhaSePrivada(codigo);
   $("dica-conta").classList.toggle("escondido", Boolean(eu));
 
   // Logado, o nome é o da conta: não há apelido para escolher.
@@ -951,18 +852,86 @@ function abrirJanelaCodigo(codigo = "") {
   (codigo && !eu ? $("campo-apelido") : $("campo-codigo")).focus();
 }
 
-// O campo do topo. Logado, não há o que perguntar: confere a sala e
-// já entra (os erros — sala inexistente, você é o apresentador —
-// aparecem na janela). Sem conta, a janela abre só para o apelido.
-$("codigo-topo").addEventListener("submit", (evento) => {
+/** Código de sala privada: mostra o campo da senha. */
+async function mostrarSenhaSePrivada(codigo) {
+  try {
+    const resposta = await fetch(`/api/salas/${encodeURIComponent(codigo)}`);
+    if (!resposta.ok) return;
+    const { sala } = await resposta.json();
+    if ($("campo-codigo").value.trim().toUpperCase() !== codigo) return; // já digitou outro
+    $("bloco-senha-sala").classList.toggle("escondido", !sala.privada);
+  } catch {}
+}
+
+// ----- Salas abertas -----
+//
+// Uma tela do catálogo, e não uma página à parte: entrar com o código
+// é a janela de sempre (que já sabe pedir o apelido, ou usar o nome
+// da conta). O endereço #salas abre a tela direto, e o Voltar do
+// navegador sai dela.
+
+let lobby = null;
+
+function abrirSalas() {
+  mostrar("salas");
+  if (location.hash !== "#salas") history.pushState(null, "", "#salas");
+  scrollTo(0, 0);
+  // Clicar numa sala abre a janela de entrar com o código dela.
+  if (!lobby) lobby = montarLobby($("lobby"), { titulo: null, aoEscolher: entrarPeloLobby, busca: $("busca-salas") });
+  else lobby.atualizar();
+}
+
+/**
+ * A sala escolhida no lobby: a janela de entrar, já com o código (e,
+ * na privada, a senha que acabou de ser conferida). Logado, não há o
+ * que perguntar: já entra.
+ */
+function entrarPeloLobby(codigo, senha = "") {
+  $("campo-codigo").value = codigo;
+  abrirJanelaCodigo(codigo, { senha });
+  if (eu && codigo) $("formulario-codigo").requestSubmit();
+}
+
+/** O que o endereço pede, a menos que a pessoa esteja apresentando. */
+function rotear() {
+  if (codigoSala) return;
+  if (location.hash === "#salas") abrirSalas();
+  else if (!$("tela-salas").classList.contains("escondido")) mostrar("quizzes");
+}
+
+addEventListener("hashchange", rotear);
+addEventListener("popstate", rotear);
+
+$("botao-salas").addEventListener("click", (evento) => {
   evento.preventDefault();
-  const codigo = $("codigo-rapido").value.trim().toUpperCase();
-  abrirJanelaCodigo(codigo);
-  if (eu && codigo.length === 6) $("formulario-codigo").requestSubmit();
+  abrirSalas();
 });
 
-$("codigo-rapido").addEventListener("input", () => {
-  $("codigo-rapido").value = $("codigo-rapido").value.toUpperCase().replace(/[^A-Z0-9]/g, "");
+$("botao-codigo").addEventListener("click", () => abrirJanelaCodigo());
+
+$("voltar-das-salas").addEventListener("click", (evento) => {
+  evento.preventDefault();
+  history.pushState(null, "", location.pathname);
+  mostrar("quizzes");
+});
+
+$("campo-codigo").addEventListener("input", () => {
+  $("campo-codigo").value = $("campo-codigo").value.toUpperCase().replace(/[^A-Z0-9]/g, "");
+  // Código completo: se for de sala privada, a senha aparece já.
+  const codigo = $("campo-codigo").value;
+  if (codigo.length === 6) mostrarSenhaSePrivada(codigo);
+  else $("bloco-senha-sala").classList.add("escondido");
+});
+
+// Chegou por index.html#salas: abre a tela já no carregamento.
+rotear();
+
+// Página trazida da memória do navegador (o Voltar): a lista de
+// salas pode estar velha, e uma janela pode ter ficado aberta.
+addEventListener("pageshow", (evento) => {
+  if (!evento.persisted) return;
+  for (const aberta of document.querySelectorAll("dialog[open]")) aberta.close();
+  lobby?.atualizar();
 });
 
 $("fechar-codigo").addEventListener("click", () => janela.close());
@@ -983,6 +952,7 @@ $("formulario-codigo").addEventListener("submit", async (evento) => {
   // Logado, quem decide o nome é o servidor (o da conta); este só
   // serve para a página do jogador saber que pode retomar sozinha.
   const apelido = eu ? eu.nome : $("campo-apelido").value.trim();
+  const senha = $("campo-senha-sala").value.trim();
   const botao = $("botao-entrar-sala");
 
   $("erro-codigo").classList.add("escondido");
@@ -997,6 +967,25 @@ $("formulario-codigo").addEventListener("submit", async (evento) => {
     const { sala } = await resposta.json();
     if (sala.voce_apresenta) {
       throw new Error("Você é quem apresenta esta sala. Para jogar, entre com outra conta ou sem conta.");
+    }
+
+    // Privada: sem a senha, não entra — nem com o código certo.
+    if (sala.privada) {
+      $("bloco-senha-sala").classList.remove("escondido");
+      if (!senha) {
+        $("campo-senha-sala").focus();
+        throw new Error("Esta sala é privada: digite a senha que o organizador passou.");
+      }
+      const conferida = await fetch(`/api/salas/${encodeURIComponent(codigo)}/senha`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ senha })
+      });
+      if (!conferida.ok) {
+        const dados = await conferida.json().catch(() => null);
+        $("campo-senha-sala").select();
+        throw new Error(dados?.erro ?? "Senha incorreta");
+      }
     }
   } catch (erro) {
     $("erro-codigo").textContent = erro.message === "Failed to fetch"
@@ -1013,12 +1002,18 @@ $("formulario-codigo").addEventListener("submit", async (evento) => {
   // sala quando a aba recarrega no meio do jogo), então ela abre
   // direto na sala de espera, sem pedir nada de novo.
   //
+  // A janela fecha antes de sair: o navegador guarda a página como
+  // ela estava, e quem voltasse a encontraria aberta, com o código.
+  janela.close();
+
   // sessionStorage e não a URL: o apelido não tem por que ficar
   // no histórico do navegador.
   try {
     sessionStorage.setItem(
       "quiz-jogador",
-      JSON.stringify({ codigo, apelido, id: null })
+      // A senha vai junto: é a página do jogador que entra de verdade,
+      // e o servidor confere de novo. Fica só nesta aba.
+      JSON.stringify({ codigo, apelido, id: null, senha: senha || null })
     );
     location.href = "jogar.html";
   } catch {
@@ -1232,6 +1227,7 @@ async function carregarQuizzes() {
     // Fora do await de propósito: o ranking é um extra, e o
     // catálogo não espera por ele para aparecer.
     carregarJogadoresDoDia();
+
   } catch (erro) {
     $("erro-quizzes").textContent = erro.message;
     $("erro-quizzes").classList.remove("escondido");
@@ -1898,6 +1894,9 @@ async function abrirSala(quizId, botao, configuracao = {}) {
 
     codigoSala = sala.codigo;
     $("codigo").textContent = sala.codigo;
+    desenharAcesso(sala);
+    // Com limite escolhido, o telão mostra "3 de 10": dá para ver quando enche.
+    $("limite-telao").textContent = sala.limite && sala.limite < 200 ? ` de ${sala.limite}` : "";
 
     // location.host e não endereço fixo: se você abrir esta
     // página pelo IP da rede, é esse endereço que precisa
@@ -1926,6 +1925,16 @@ function abrirConexao() {
   });
 }
 
+/** No telão, quem pode entrar nesta sala — o mesmo selo do lobby. */
+function desenharAcesso(sala) {
+  const selo = document.createElement("span");
+  selo.className = `selo-acesso ${sala.publica ? "publica" : "privada"}`;
+  selo.textContent = sala.publica
+    ? "🔓 Pública · aparece no lobby"
+    : "🔒 Privada · entra quem tiver a senha (pelo lobby, código ou QR)";
+  $("acesso-sala").replaceChildren(selo);
+}
+
 // ----- As mensagens do servidor -----
 function tratar(mensagem) {
   if (mensagem.tipo === "jogadores") {
@@ -1934,20 +1943,32 @@ function tratar(mensagem) {
 
     for (const jogador of mensagem.jogadores) {
       const item = document.createElement("li");
-      item.textContent = jogador.apelido; // apelido é texto de desconhecido
       if (!jogador.online) item.classList.add("offline");
+      // O rosto de cada um, como no catálogo: a foto ou a inicial.
+      const nome = document.createElement("span");
+      nome.textContent = jogador.apelido; // apelido é texto de desconhecido
+      item.append(montarAvatar(jogador.apelido, "avatar avatar-ficha", jogador.foto ?? null, jogador.cor ?? null), nome);
       lista.append(item);
     }
 
     $("total").textContent = mensagem.jogadores.length;
-    $("total-jogadores").textContent = mensagem.jogadores.length;
+    jogadoresNaSala = mensagem.jogadores.length;
+    // Com a pergunta no ar, quem chega só assiste: o "de Y" é de quem
+    // pode responder, e vem com cada resposta ("respondeu").
+    if ($("tela-pergunta").classList.contains("escondido")) {
+      $("total-jogadores").textContent = jogadoresNaSala;
+    }
     $("ninguem").classList.toggle("escondido", mensagem.jogadores.length > 0);
     $("botao-comecar").disabled = mensagem.jogadores.length === 0;
     return;
   }
 
   if (mensagem.tipo === "pergunta") return mostrarPergunta(mensagem);
-  if (mensagem.tipo === "respondeu") return ($("responderam").textContent = mensagem.quantos);
+  if (mensagem.tipo === "respondeu") {
+    $("responderam").textContent = mensagem.quantos;
+    $("total-jogadores").textContent = mensagem.total;
+    return;
+  }
   if (mensagem.tipo === "resultado") return mostrarResultado(mensagem);
   if (mensagem.tipo === "fim") return mostrarFim(mensagem);
 
@@ -1958,12 +1979,20 @@ function tratar(mensagem) {
     return;
   }
 
+  // De volta à sala de espera, para outra partida na mesma sala.
+  if (mensagem.tipo === "sala-de-espera") return mostrar("espera");
+
+  // Clique duplo em "Ver placar final" ou "Próxima": o segundo chega
+  // com a partida já terminada. Não há o que avisar.
+  if (mensagem.tipo === "erro" && ["nao-comecou", "ja-terminou"].includes(mensagem.codigo)) return;
+
   if (mensagem.tipo === "erro") alert(mensagem.mensagem);
 }
 
 // ----- Pergunta no ar -----
 function mostrarPergunta(mensagem) {
   mostrar("pergunta");
+  $("total-jogadores").textContent = jogadoresNaSala;
 
   $("posicao").textContent = `Pergunta ${mensagem.indice + 1} de ${mensagem.total}`;
   $("enunciado").textContent = mensagem.enunciado;
@@ -2023,7 +2052,6 @@ function mostrarResultado(mensagem) {
   $("botao-proxima").textContent = mensagem.ultima ? "Ver placar final" : "Próxima pergunta";
   $("encerrar-no-resultado").classList.toggle("escondido", mensagem.ultima);
 
-  const maximo = Math.max(1, ...mensagem.distribuicao.map((d) => d.escolhas));
   const lista = $("distribuicao");
   lista.innerHTML = "";
 
@@ -2039,21 +2067,16 @@ function mostrarResultado(mensagem) {
     texto.style.flex = "1";
     texto.textContent = alternativa.texto;
 
-    const quantos = document.createElement("span");
-    quantos.className = "quantos";
-    quantos.textContent = alternativa.escolhas;
+    // Sem contagem nem barra: quantos escolheram cada uma diria, numa
+    // sala pequena, quem errou. Fica só a marca da certa.
+    const marca = document.createElement("span");
+    marca.className = "quantos";
+    marca.textContent = alternativa.correta ? "✓" : "";
 
-    // A barra é largura proporcional, não um gráfico de verdade:
-    // a comparação entre as alternativas é tudo que interessa.
-    const barra = document.createElement("div");
-    barra.className = "barra";
-    barra.style.width = `${(alternativa.escolhas / maximo) * 100}%`;
-
-    item.append(barra, letra, texto, quantos);
+    item.append(letra, texto, marca);
     lista.append(item);
   }
 
-  desenharPlacar($("placar"), mensagem.placar);
 }
 
 function desenharPlacar(elemento, placar) {
@@ -2109,6 +2132,7 @@ function desenharQr(codigo) {
 $("botao-comecar").addEventListener("click", () => conexao.enviar({ tipo: "comecar" }));
 $("botao-proxima").addEventListener("click", () => conexao.enviar({ tipo: "proxima" }));
 $("botao-encerrar").addEventListener("click", () => conexao.enviar({ tipo: "proxima" }));
+$("botao-nova-partida").addEventListener("click", () => conexao.enviar({ tipo: "nova-partida" }));
 
 // Terminar antes da última pergunta: a aula acabou, metade da sala
 // foi embora. Pede confirmação porque não tem volta — e diz o que

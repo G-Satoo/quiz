@@ -14,7 +14,7 @@ import assert from "node:assert/strict";
 import { prepararBanco, limpar, encerrarConexoes } from "../ajuda/banco.js";
 import { MIN_PERGUNTAS } from "../../src/util/validacao.js";
 import { pool } from "../../db/pool.js";
-import { subirServidor } from "../ajuda/servidor.js";
+import { criarCliente, subirServidor } from "../ajuda/servidor.js";
 import { conectar } from "../ajuda/cliente-ws.js";
 import { redis } from "../../src/redis.js";
 
@@ -76,6 +76,10 @@ async function publicar(quizId) {
   assert.equal(dados?.quiz?.situacao, "publicado", JSON.stringify(dados));
 }
 
+// O quiz de criarSala é rascunho: a sala dele é privada, e sala
+// privada sempre tem senha (pelo lobby, pelo código ou pelo QR).
+const SENHA_SALA = "senha-da-sala";
+
 async function criarSala() {
   const { dados: criado } = await cliente.post("/api/quizzes", {
     titulo: "Geografia",
@@ -91,8 +95,8 @@ async function criarSala() {
     }))
   });
 
-  const { dados } = await cliente.post("/api/salas", { quiz_id: criado.quiz.id });
-  return { ...dados.sala, quizId: criado.quiz.id, cookie: cliente.cookieAtual };
+  const { dados } = await cliente.post("/api/salas", { quiz_id: criado.quiz.id, senha: SENHA_SALA });
+  return { ...dados.sala, quizId: criado.quiz.id, cookie: cliente.cookieAtual, senha: SENHA_SALA };
 }
 
 describe("POST /api/salas", () => {
@@ -217,7 +221,7 @@ describe("WebSocket: entrar na sala", () => {
     const sala = await criarSala();
 
     const jogador = await abrir();
-    jogador.enviar({ tipo: "entrar", codigo: sala.codigo, apelido: "Ana" });
+    jogador.enviar({ tipo: "entrar", codigo: sala.codigo, senha: sala.senha, apelido: "Ana" });
 
     const bemVindo = await jogador.esperar("bem-vindo");
 
@@ -239,11 +243,11 @@ describe("WebSocket: entrar na sala", () => {
     const sala = await criarSala();
 
     const primeira = await abrir();
-    primeira.enviar({ tipo: "entrar", codigo: sala.codigo, apelido: "Ana" });
+    primeira.enviar({ tipo: "entrar", codigo: sala.codigo, senha: sala.senha, apelido: "Ana" });
     await primeira.esperar("bem-vindo");
 
     const segunda = await abrir();
-    segunda.enviar({ tipo: "entrar", codigo: sala.codigo, apelido: "ana" });
+    segunda.enviar({ tipo: "entrar", codigo: sala.codigo, senha: sala.senha, apelido: "ana" });
 
     const erro = await segunda.esperar("erro");
     assert.equal(erro.codigo, "apelido-em-uso");
@@ -253,7 +257,7 @@ describe("WebSocket: entrar na sala", () => {
     const sala = await criarSala();
 
     const jogador = await abrir();
-    jogador.enviar({ tipo: "entrar", codigo: sala.codigo, apelido: "A" });
+    jogador.enviar({ tipo: "entrar", codigo: sala.codigo, senha: sala.senha, apelido: "A" });
 
     const erro = await jogador.esperar("erro");
     assert.equal(erro.codigo, "apelido-invalido");
@@ -289,7 +293,7 @@ describe("WebSocket: a lista de jogadores ao vivo", () => {
     await host.esperar("bem-vindo");
 
     const jogador = await abrir();
-    jogador.enviar({ tipo: "entrar", codigo: sala.codigo, apelido: "Ana" });
+    jogador.enviar({ tipo: "entrar", codigo: sala.codigo, senha: sala.senha, apelido: "Ana" });
 
     const lista = await host.esperar("jogadores");
 
@@ -304,7 +308,7 @@ describe("WebSocket: a lista de jogadores ao vivo", () => {
 
     for (const apelido of ["Carlos", "Ana", "Beatriz"]) {
       const jogador = await abrir();
-      jogador.enviar({ tipo: "entrar", codigo: sala.codigo, apelido });
+      jogador.enviar({ tipo: "entrar", codigo: sala.codigo, senha: sala.senha, apelido });
       await jogador.esperar("bem-vindo");
     }
 
@@ -325,7 +329,7 @@ describe("WebSocket: a lista de jogadores ao vivo", () => {
     await host.esperar("bem-vindo");
 
     const jogador = await abrir();
-    jogador.enviar({ tipo: "entrar", codigo: sala.codigo, apelido: "Ana" });
+    jogador.enviar({ tipo: "entrar", codigo: sala.codigo, senha: sala.senha, apelido: "Ana" });
     await host.esperar("jogadores");
 
     await jogador.fechar();
@@ -347,7 +351,7 @@ describe("WebSocket: a lista de jogadores ao vivo", () => {
     await host.esperar("bem-vindo");
 
     const jogador = await abrir();
-    jogador.enviar({ tipo: "entrar", codigo: sala.codigo, apelido: "Ana" });
+    jogador.enviar({ tipo: "entrar", codigo: sala.codigo, senha: sala.senha, apelido: "Ana" });
     await jogador.esperar("bem-vindo");
 
     await host.fechar();
@@ -367,7 +371,7 @@ describe("WebSocket: a lista de jogadores ao vivo", () => {
     await host.esperar("bem-vindo");
 
     const jogador = await abrir();
-    jogador.enviar({ tipo: "entrar", codigo: sala.codigo, apelido: "Ana" });
+    jogador.enviar({ tipo: "entrar", codigo: sala.codigo, senha: sala.senha, apelido: "Ana" });
     await jogador.esperar("bem-vindo");
 
     await host.fechar();
@@ -388,7 +392,7 @@ describe("WebSocket: a lista de jogadores ao vivo", () => {
     const sala = await criarSala();
 
     const jogador = await abrir();
-    jogador.enviar({ tipo: "entrar", codigo: sala.codigo, apelido: "Ana" });
+    jogador.enviar({ tipo: "entrar", codigo: sala.codigo, senha: sala.senha, apelido: "Ana" });
     const primeiro = await jogador.esperar("bem-vindo");
 
     await jogador.fechar();
@@ -397,6 +401,7 @@ describe("WebSocket: a lista de jogadores ao vivo", () => {
     voltou.enviar({
       tipo: "entrar",
       codigo: sala.codigo,
+      senha: sala.senha,
       apelido: "Ana",
       jogadorId: primeiro.voce.id
     });
@@ -454,7 +459,8 @@ describe("partida montada pelo apresentador", () => {
     const resposta = await cliente.post("/api/salas", {
       quiz_id: sala.quizId,
       quantidade: MIN_PERGUNTAS,
-      segundos: 15
+      segundos: 15,
+      senha: SENHA_SALA
     });
 
     assert.equal(resposta.status, 201);
@@ -478,5 +484,317 @@ describe("partida montada pelo apresentador", () => {
       const resposta = await cliente.post("/api/salas", { quiz_id: sala.quizId, segundos });
       assert.equal(resposta.status, 400, `segundos ${segundos}`);
     }
+  });
+});
+
+// ============================================================
+// Lobby: as salas abertas, para achar uma sem o código
+//
+// O código e o QR continuam entrando direto. O lobby lista todas
+// as salas e diz quem pode entrar: pública (um clique), privada
+// com senha, ou privada só com o código.
+// ============================================================
+
+/** Quiz do apresentador, publicado ou não, e uma sala com o acesso pedido. */
+async function salaComAcesso(acesso, { publicado = true } = {}) {
+  const { dados: criado } = await cliente.post("/api/quizzes", {
+    titulo: "Capitais",
+    perguntas: Array.from({ length: MIN_PERGUNTAS }, (_, i) => ({
+      enunciado: `Capital número ${i + 1}?`,
+      segundos: 20,
+      alternativas: [
+        { texto: "Brasília", correta: true },
+        { texto: "São Paulo", correta: false }
+      ]
+    }))
+  });
+  if (publicado) await publicar(criado.quiz.id);
+  const resposta = await cliente.post("/api/salas", { quiz_id: criado.quiz.id, ...acesso });
+  return { resposta, sala: resposta.dados?.sala, quizId: criado.quiz.id };
+}
+
+/** O lobby visto por quem não tem conta. */
+async function lobby() {
+  const visitante = criarCliente(cliente.base ?? `http://127.0.0.1:${servidor.address().port}`);
+  const { status, dados } = await visitante.get("/api/salas");
+  assert.equal(status, 200);
+  return { salas: dados.salas, visitante };
+}
+
+describe("lobby: GET /api/salas", () => {
+  it("lista a sala pública com o código, o quiz e quem apresenta", async () => {
+    const { sala, quizId } = await salaComAcesso({ publica: true });
+    assert.equal(sala.publica, true);
+    assert.equal(sala.temSenha, false);
+
+    const { salas } = await lobby();
+    assert.equal(salas.length, 1);
+    assert.equal(salas[0].codigo, sala.codigo);
+    assert.equal(salas[0].titulo, "Capitais");
+    assert.equal(salas[0].quizId, quizId);
+    assert.equal(salas[0].apresentador, "Apresentador");
+    assert.equal(salas[0].publica, true);
+    assert.equal(salas[0].temSenha, false);
+    assert.equal(salas[0].jogadores, 0);
+    assert.equal(salas[0].fase, "aguardando");
+    assert.equal(salas[0].sua, false);
+  });
+
+  it("sala privada aparece com cadeado e com senha, mas sem o código", async () => {
+    await salaComAcesso({ publica: false, senha: "turma3b" });
+
+    const { salas } = await lobby();
+    assert.equal(salas.length, 1);
+    assert.equal(salas[0].publica, false);
+    assert.equal(salas[0].temSenha, true);
+    assert.equal(salas[0].codigo, null, "de sala privada, o código não sai no lobby");
+  });
+
+  it("sem dizer, a sala de quiz do catálogo abre pública", async () => {
+    const { sala } = await salaComAcesso({});
+    assert.equal(sala.publica, true);
+  });
+
+  it("toda sala privada tem senha: sem ela, não abre", async () => {
+    const semSenha = await salaComAcesso({ publica: false });
+    assert.equal(semSenha.resposta.status, 400);
+    assert.match(semSenha.resposta.dados.erro, /precisa de senha/);
+
+    const rascunhoSemSenha = await salaComAcesso({}, { publicado: false });
+    assert.equal(rascunhoSemSenha.resposta.status, 400);
+  });
+
+  it("quiz fora do catálogo: só sala privada, e o lobby não mostra o título", async () => {
+    const publica = await salaComAcesso({ publica: true }, { publicado: false });
+    assert.equal(publica.resposta.status, 400);
+    assert.match(publica.resposta.dados.erro, /só abre sala privada/);
+
+    await salaComAcesso({ publica: false, senha: "ensaio" }, { publicado: false });
+    const { salas } = await lobby();
+    assert.equal(salas.length, 1);
+    assert.equal(salas[0].titulo, null);
+    assert.equal(salas[0].quizId, null);
+    assert.equal(salas[0].categoria, null);
+  });
+
+  it("recusa senha em sala pública e senha curta demais", async () => {
+    const comSenha = await salaComAcesso({ publica: true, senha: "1234" });
+    assert.equal(comSenha.resposta.status, 400);
+    const curta = await salaComAcesso({ publica: false, senha: "123" });
+    assert.equal(curta.resposta.status, 400);
+  });
+
+  it("a senha fica guardada só como hash", async () => {
+    const { sala } = await salaComAcesso({ publica: false, senha: "turma3b" });
+    const guardada = await redis.hget(`sala:${sala.codigo}`, "senha_hash");
+    assert.match(guardada, /^scrypt\$/);
+    assert.ok(!guardada.includes("turma3b"));
+  });
+
+  it("mostra quantos entraram e em que pergunta a partida está", async () => {
+    const { sala } = await salaComAcesso({ publica: true });
+    const host = await abrir({ cookie: cliente.cookieAtual });
+    host.enviar({ tipo: "apresentar", codigo: sala.codigo });
+    await host.esperar("bem-vindo");
+
+    const ana = await abrir();
+    ana.enviar({ tipo: "entrar", codigo: sala.codigo, apelido: "Ana" });
+    await ana.esperar("bem-vindo");
+    assert.equal((await lobby()).salas[0].jogadores, 1);
+
+    host.enviar({ tipo: "comecar" });
+    await ana.esperar("pergunta");
+    const [jogando] = (await lobby()).salas;
+    assert.equal(jogando.fase, "pergunta");
+    assert.equal(jogando.pergunta, 1);
+    assert.equal(jogando.totalPerguntas, MIN_PERGUNTAS);
+  });
+
+  it("quem apresenta vê a própria sala marcada; nome anônimo não aparece", async () => {
+    await salaComAcesso({ publica: true });
+    const meu = await cliente.get("/api/salas");
+    assert.equal(meu.dados.salas[0].sua, true);
+
+    await pool.query("UPDATE usuarios SET anonimo = TRUE WHERE email = 'dono@exemplo.com'");
+    const { salas } = await lobby();
+    assert.equal(salas[0].apresentador, null);
+  });
+
+  it("sala cujo apresentador saiu e sala encerrada somem do lobby", async () => {
+    const { sala } = await salaComAcesso({ publica: true });
+    const host = await abrir({ cookie: cliente.cookieAtual });
+    host.enviar({ tipo: "apresentar", codigo: sala.codigo });
+    await host.esperar("bem-vindo");
+    assert.equal((await lobby()).salas.length, 1);
+
+    await host.fechar();
+    // A queda marca a ausência em segundo plano.
+    for (let i = 0; i < 50 && (await lobby()).salas.length > 0; i++) {
+      await new Promise((resolver) => setTimeout(resolver, 20));
+    }
+    assert.equal((await lobby()).salas.length, 0);
+
+    // Encerrada de vez, sai também do índice do lobby.
+    const { encerrar } = await import("../../src/tempo-real/salas.js");
+    await encerrar(sala.codigo);
+    assert.equal(await redis.hlen("salas:lobby"), 0);
+  });
+});
+
+describe("lobby: POST /api/salas/lobby/:id/entrar", () => {
+  it("pública: devolve o código direto", async () => {
+    const { sala } = await salaComAcesso({ publica: true });
+    const { salas, visitante } = await lobby();
+    const { status, dados } = await visitante.post(`/api/salas/lobby/${salas[0].id}/entrar`, {});
+    assert.equal(status, 200);
+    assert.equal(dados.codigo, sala.codigo);
+  });
+
+  it("privada: só com a senha certa", async () => {
+    const { sala } = await salaComAcesso({ publica: false, senha: "turma3b" });
+    const { salas, visitante } = await lobby();
+    const caminho = `/api/salas/lobby/${salas[0].id}/entrar`;
+
+    const errada = await visitante.post(caminho, { senha: "outra" });
+    assert.equal(errada.status, 403);
+    assert.equal(errada.dados.erro, "Senha incorreta");
+    assert.equal(errada.dados.codigo, undefined);
+
+    const vazia = await visitante.post(caminho, {});
+    assert.equal(vazia.status, 403);
+
+    const certa = await visitante.post(caminho, { senha: " turma3b " });
+    assert.equal(certa.status, 200);
+    assert.equal(certa.dados.codigo, sala.codigo);
+  });
+
+  it("id que não existe, ou que não é um id", async () => {
+    const { visitante } = await lobby();
+    assert.equal((await visitante.post("/api/salas/lobby/00000000-0000-0000-0000-000000000000/entrar", {})).status, 404);
+    assert.equal((await visitante.post("/api/salas/lobby/ABC123/entrar", {})).status, 404);
+  });
+
+});
+
+describe("sala privada pelo código: também pede a senha", () => {
+  it("a sala diz que é privada, e a senha confere pelo código", async () => {
+    const { sala } = await salaComAcesso({ publica: false, senha: "turma3b" });
+    const { visitante } = await lobby();
+
+    const { dados } = await visitante.get(`/api/salas/${sala.codigo}`);
+    assert.equal(dados.sala.privada, true);
+
+    assert.equal((await visitante.post(`/api/salas/${sala.codigo}/senha`, { senha: "outra" })).status, 403);
+    assert.equal((await visitante.post(`/api/salas/${sala.codigo}/senha`, { senha: "turma3b" })).status, 200);
+  });
+
+  it("entrar pelo código sem a senha, ou com a errada, é recusado; com a certa, entra", async () => {
+    const { sala } = await salaComAcesso({ publica: false, senha: "turma3b" });
+
+    const sem = await abrir();
+    sem.enviar({ tipo: "entrar", codigo: sala.codigo, apelido: "Ana" });
+    assert.equal((await sem.esperar("erro")).codigo, "senha-necessaria");
+
+    const errada = await abrir();
+    errada.enviar({ tipo: "entrar", codigo: sala.codigo, apelido: "Ana", senha: "outra" });
+    assert.equal((await errada.esperar("erro")).codigo, "senha-incorreta");
+
+    const certa = await abrir();
+    certa.enviar({ tipo: "entrar", codigo: sala.codigo, apelido: "Ana", senha: "turma3b" });
+    assert.equal((await certa.esperar("bem-vindo")).sala.codigo, sala.codigo);
+  });
+
+  it("quem já está na sala e cai volta sem digitar de novo", async () => {
+    const { sala } = await salaComAcesso({ publica: false, senha: "turma3b" });
+    const host = await abrir({ cookie: cliente.cookieAtual });
+    host.enviar({ tipo: "apresentar", codigo: sala.codigo });
+    await host.esperar("bem-vindo");
+
+    const ana = await abrir();
+    ana.enviar({ tipo: "entrar", codigo: sala.codigo, apelido: "Ana", senha: "turma3b" });
+    const { voce } = await ana.esperar("bem-vindo");
+    host.enviar({ tipo: "comecar" });
+    await ana.esperar("pergunta");
+
+    await ana.fechar();
+    const volta = await abrir();
+    volta.enviar({ tipo: "entrar", codigo: sala.codigo, apelido: "Ana", jogadorId: voce.id });
+    assert.equal((await volta.esperar("bem-vindo")).voce.retomou, true);
+  });
+
+  it("senha errada demais, do mesmo lugar, trava as tentativas", async () => {
+    const { sala } = await salaComAcesso({ publica: false, senha: "turma3b" });
+    for (let i = 0; i < 10; i++) {
+      const tentativa = await abrir();
+      tentativa.enviar({ tipo: "entrar", codigo: sala.codigo, apelido: `T${i}x`, senha: `errada${i}` });
+      assert.equal((await tentativa.esperar("erro")).codigo, "senha-incorreta");
+    }
+    const mais = await abrir();
+    mais.enviar({ tipo: "entrar", codigo: sala.codigo, apelido: "Mais", senha: "turma3b" });
+    assert.equal((await mais.esperar("erro")).codigo, "muitas-tentativas");
+  });
+});
+
+describe("lotação da sala", () => {
+  it("o lobby mostra quantos cabem; cheia, recusa quem chega e guarda o lugar de quem caiu", async () => {
+    const { sala } = await salaComAcesso({ publica: true, limite: 2 });
+    assert.equal(sala.limite, 2);
+
+    const ana = await abrir();
+    ana.enviar({ tipo: "entrar", codigo: sala.codigo, apelido: "Ana" });
+    const bemVindo = await ana.esperar("bem-vindo");
+    const bia = await abrir();
+    bia.enviar({ tipo: "entrar", codigo: sala.codigo, apelido: "Bia" });
+    await bia.esperar("bem-vindo");
+
+    const { salas } = await lobby();
+    assert.deepEqual({ jogadores: salas[0].jogadores, limite: salas[0].limite }, { jogadores: 2, limite: 2 });
+
+    const caio = await abrir();
+    caio.enviar({ tipo: "entrar", codigo: sala.codigo, apelido: "Caio" });
+    assert.equal((await caio.esperar("erro")).codigo, "sala-cheia");
+
+    // A Ana cai e volta (com o id dela): o lugar é dela, cheia ou não.
+    // Na espera, quem cai sai da lista — e o lugar volta a ficar livre
+    // para ela mesma, que retoma.
+    await ana.fechar();
+    const volta = await abrir();
+    volta.enviar({ tipo: "entrar", codigo: sala.codigo, apelido: "Ana", jogadorId: bemVindo.voce.id });
+    assert.equal((await volta.esperar("bem-vindo")).voce.retomou, true);
+  });
+
+  it("sem limite, cabe o máximo do site; limite fora da faixa é recusado", async () => {
+    const { sala } = await salaComAcesso({ publica: true });
+    assert.equal(sala.limite, 200);
+
+    const pouco = await salaComAcesso({ publica: true, limite: 1 });
+    assert.equal(pouco.resposta.status, 400);
+    assert.match(pouco.resposta.dados.erro, /de 2 a 200/);
+    const muito = await salaComAcesso({ publica: true, limite: 500 });
+    assert.equal(muito.resposta.status, 400);
+  });
+
+  it("partida andando e sala cheia: quem caiu volta para o próprio lugar", async () => {
+    const { sala } = await salaComAcesso({ publica: true, limite: 2 });
+    const host = await abrir({ cookie: cliente.cookieAtual });
+    host.enviar({ tipo: "apresentar", codigo: sala.codigo });
+    await host.esperar("bem-vindo");
+
+    const ana = await abrir();
+    ana.enviar({ tipo: "entrar", codigo: sala.codigo, apelido: "Ana" });
+    const { voce } = await ana.esperar("bem-vindo");
+    const bia = await abrir();
+    bia.enviar({ tipo: "entrar", codigo: sala.codigo, apelido: "Bia" });
+    await bia.esperar("bem-vindo");
+
+    host.enviar({ tipo: "comecar" });
+    await ana.esperar("pergunta");
+
+    // Durante a partida, quem cai continua na lista: a sala segue cheia.
+    await ana.fechar();
+    const volta = await abrir();
+    volta.enviar({ tipo: "entrar", codigo: sala.codigo, apelido: "Ana", jogadorId: voce.id });
+    assert.equal((await volta.esperar("bem-vindo")).voce.retomou, true);
+    await volta.esperar("pergunta");
   });
 });

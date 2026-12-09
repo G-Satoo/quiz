@@ -74,6 +74,7 @@ async function abrir(opcoes) {
 // As duas primeiras são as que os testes examinam; o resto é
 // enchimento para o quiz poder existir.
 const TOTAL = MIN_PERGUNTAS;
+const SENHA_RASCUNHO = "senha-do-rascunho";
 
 /** Perguntas de enchimento, depois das duas que os testes olham. */
 function enchimento(quantas) {
@@ -125,7 +126,9 @@ async function prepararPartida({ publicar = true, total = TOTAL, config = {} } =
     assert.equal(aprovacao.quiz.situacao, "publicado");
   }
 
-  const { dados } = await cliente.post("/api/salas", { quiz_id: criado.quiz.id, ...config });
+  // Rascunho só abre sala privada, e sala privada sempre tem senha.
+  const acesso = publicar ? {} : { senha: SENHA_RASCUNHO };
+  const { dados } = await cliente.post("/api/salas", { quiz_id: criado.quiz.id, ...acesso, ...config });
   salas.push(dados.sala.codigo);
   const cookie = cliente.cookieAtual;
 
@@ -218,21 +221,35 @@ describe("responder", () => {
     assert.ok(!JSON.stringify(confirmacao).includes("acert"));
   });
 
-  it("recusa a segunda resposta do mesmo jogador", async () => {
+  it("dá para trocar de resposta até a pergunta fechar: vale a última, e conta uma vez só", async () => {
+    // Trocar não dá vantagem: ninguém sabe se acertou antes de a
+    // pergunta fechar. Antes, a primeira era a que valia.
     const { codigo, host } = await prepararPartida();
     const ana = await entrarJogador(codigo, "Ana");
-    await entrarJogador(codigo, "Bruno"); // para a pergunta não fechar sozinha
+    const bruno = await entrarJogador(codigo, "Bruno"); // para a pergunta não fechar sozinha
 
     host.enviar({ tipo: "comecar" });
     const pergunta = await ana.esperar("pergunta");
+    await bruno.esperar("pergunta");
+    const certa = pergunta.alternativas.find((a) => a.texto === "Brasília");
+    const errada = pergunta.alternativas.find((a) => a.texto === "Recife");
 
-    ana.enviar({ tipo: "responder", alternativaId: pergunta.alternativas[1].id });
-    await ana.esperar("resposta-recebida");
+    ana.enviar({ tipo: "responder", alternativaId: errada.id });
+    assert.equal((await ana.esperar("resposta-recebida")).alternativaId, errada.id);
+    assert.equal((await host.esperar("respondeu")).quantos, 1);
 
-    ana.enviar({ tipo: "responder", alternativaId: pergunta.alternativas[0].id });
+    // Mudou de ideia: a confirmação diz qual ficou valendo, e o
+    // número de quem respondeu não sobe.
+    ana.enviar({ tipo: "responder", alternativaId: certa.id });
+    assert.equal((await ana.esperar("resposta-recebida")).alternativaId, certa.id);
+    await assert.rejects(host.esperar("respondeu", 300));
 
-    const erro = await ana.esperar("erro");
-    assert.equal(erro.codigo, "ja-respondeu");
+    bruno.enviar({ tipo: "responder", alternativaId: errada.id });
+    assert.equal((await host.esperar("respondeu")).quantos, 2);
+
+    const meu = await ana.esperar("sua-resposta");
+    assert.equal(meu.acertou, true);
+    assert.equal(meu.alternativaId, certa.id);
   });
 
   it("avisa o apresentador quantos já responderam", async () => {
@@ -610,7 +627,7 @@ describe("partida de rascunho", () => {
     const { codigo, host } = await prepararPartida({ publicar: false });
 
     const amiga = await abrir({ cookie: amigaCookie });
-    amiga.enviar({ tipo: "entrar", codigo, apelido: "Amiga" });
+    amiga.enviar({ tipo: "entrar", codigo, apelido: "Amiga", senha: SENHA_RASCUNHO });
     await amiga.esperar("bem-vindo");
 
     const fim = await jogarAteOFim(host, [amiga]);
@@ -687,6 +704,39 @@ async function entrarComConta(codigo, cookie, apelido) {
 }
 
 describe("entrar com conta", () => {
+  it("a lista da sala leva o rosto de quem joga com conta; sem conta ou anônimo, só o apelido", async () => {
+    const hostCookie = cliente.cookieAtual;
+    await cliente.post("/api/usuarios", { nome: "Carla", email: "carla@exemplo.com", senha: "uma-senha-boa" });
+    const carlaCookie = cliente.cookieAtual;
+    cliente.definirCookie(hostCookie);
+
+    const { codigo, host } = await prepararPartida();
+    await entrarComConta(codigo, carlaCookie, "qualquer");
+    await entrarJogador(codigo, "Zé");
+
+    /** A lista mais recente que o telão recebeu, quando tiver `n` pessoas. */
+    async function listaCom(n) {
+      for (;;) {
+        const { jogadores } = await host.esperar("jogadores");
+        if (jogadores.length === n) return jogadores;
+      }
+    }
+
+    const lista = await listaCom(2);
+    const carla = lista.find((j) => j.apelido === "Carla");
+    const ze = lista.find((j) => j.apelido === "Zé");
+    const { rows: [conta] } = await pool.query("SELECT id FROM usuarios WHERE email = 'carla@exemplo.com'");
+    assert.equal(carla.usuarioId, conta.id);
+    assert.ok("foto" in carla && "cor" in carla);
+    assert.equal(ze.usuarioId, undefined, "sem conta não há perfil para abrir");
+
+    // Quem escolheu aparecer como anônimo não leva o perfil junto.
+    await pool.query("UPDATE usuarios SET anonimo = TRUE WHERE id = $1", [conta.id]);
+    await entrarJogador(codigo, "Lia");
+    const depois = await listaCom(3);
+    assert.equal(depois.find((j) => j.apelido === "Carla").usuarioId, undefined);
+  });
+
   it("quem apresenta não entra na própria sala como jogador", async () => {
     const { codigo, cookie } = await prepararPartida();
 
@@ -1009,10 +1059,11 @@ describe("encerrar a partida antes do fim", () => {
     await ana.esperar("avaliacao-recebida");
 
     // Depois do fim, nada reabre: nem resposta atrasada, nem "próxima".
+    // A sala voltou para a espera — a próxima partida começa do zero.
     bia.enviar({ tipo: "responder", alternativaId: segunda.alternativas[0].id });
     assert.equal((await bia.esperar("erro")).codigo, "nao-ha-pergunta-aberta");
     host.enviar({ tipo: "proxima" });
-    assert.equal((await host.esperar("erro")).codigo, "ja-terminou");
+    assert.equal((await host.esperar("erro")).codigo, "nao-comecou");
     await assert.rejects(ana.esperar("pergunta", 300));
   });
 
@@ -1040,5 +1091,130 @@ describe("encerrar a partida antes do fim", () => {
 
     ana.enviar({ tipo: "encerrar-partida" });
     assert.equal((await ana.esperar("erro")).codigo, "nao-autorizado");
+  });
+});
+
+// ============================================================
+// Depois do fim, a sala volta para a espera
+//
+// A partida acaba, a sala não: quem chega depois cai na sala de
+// espera, e quem apresenta começa outra com quem ficou.
+// ============================================================
+
+describe("depois do fim, a sala volta para a espera", () => {
+  it("quem chega depois do fim cai na espera, e a sala joga de novo, com resultado próprio", async () => {
+    const { codigo, host } = await prepararPartida();
+    const ana = await entrarJogador(codigo, "Ana");
+    await jogarAteOFim(host, [ana]);
+
+    const { dados } = await cliente.get(`/api/salas/${codigo}`);
+    assert.equal(dados.sala.fase, "aguardando");
+
+    // Chegou depois do fim: sala de espera, nada de pergunta.
+    const bia = await entrarJogador(codigo, "Bia");
+    await assert.rejects(bia.esperar("pergunta", 300));
+
+    // Quem apresenta chama todo mundo do pódio para a sala de espera.
+    host.enviar({ tipo: "nova-partida" });
+    await ana.esperar("sala-de-espera");
+    await bia.esperar("sala-de-espera");
+
+    // E joga de novo, as duas, do zero.
+    const fim = await jogarAteOFim(host, [ana, bia]);
+    assert.deepEqual(fim.placar.map((p) => p.apelido).sort(), ["Ana", "Bia"]);
+
+    // A segunda partida tem resultado próprio: a primeira continua lá.
+    const { rows } = await pool.query(
+      "SELECT sala, apelido FROM resultados WHERE sala LIKE $1 ORDER BY sala, apelido", [`${codigo}%`]
+    );
+    assert.deepEqual(rows, [
+      { sala: codigo, apelido: "Ana" },
+      { sala: `${codigo}-2`, apelido: "Ana" },
+      { sala: `${codigo}-2`, apelido: "Bia" }
+    ]);
+
+    // As estrelas avaliam a partida que acabou de terminar.
+    bia.enviar({ tipo: "avaliar", nota: 5 });
+    await bia.esperar("avaliacao-recebida");
+    const { rows: notas } = await pool.query("SELECT sala FROM avaliacoes WHERE jogador_id = $1", [bia.id]);
+    assert.deepEqual(notas, [{ sala: `${codigo}-2` }]);
+  });
+
+  it("nova partida só quando a anterior acabou", async () => {
+    const { codigo, host } = await prepararPartida();
+    const ana = await entrarJogador(codigo, "Ana");
+    host.enviar({ tipo: "comecar" });
+    await ana.esperar("pergunta");
+
+    host.enviar({ tipo: "nova-partida" });
+    assert.equal((await host.esperar("erro")).codigo, "partida-andando");
+  });
+});
+
+// ============================================================
+// Quem chega com a partida andando
+//
+// No meio de uma pergunta, assiste a ela (o cronômetro dos outros já
+// corria) e joga a partir da próxima. No resultado, vê o resultado e
+// joga a seguinte.
+// ============================================================
+
+describe("quem chega com a partida andando", () => {
+  it("no meio da pergunta: assiste a ela, não conta em “todos responderam”, e joga a próxima", async () => {
+    const { codigo, host } = await prepararPartida();
+    const ana = await entrarJogador(codigo, "Ana");
+
+    host.enviar({ tipo: "comecar" });
+    const primeira = await ana.esperar("pergunta");
+
+    const bia = await entrarJogador(codigo, "Bia");
+    const vista = await bia.esperar("pergunta");
+    assert.equal(vista.indice, 0);
+    assert.equal(vista.espectador, true);
+
+    bia.enviar({ tipo: "responder", alternativaId: vista.alternativas[0].id });
+    assert.equal((await bia.esperar("erro")).codigo, "espectador");
+
+    // Recarregar não a transforma em jogadora desta pergunta.
+    await bia.fechar();
+    const volta = await abrir();
+    volta.enviar({ tipo: "entrar", codigo, apelido: "Bia", jogadorId: bia.id });
+    await volta.esperar("bem-vindo");
+    assert.equal((await volta.esperar("pergunta")).espectador, true);
+
+    // Só a Ana pode responder: com a resposta dela, a pergunta fecha.
+    ana.enviar({ tipo: "responder", alternativaId: primeira.alternativas[0].id });
+    const respondeu = await host.esperar("respondeu");
+    assert.deepEqual({ quantos: respondeu.quantos, total: respondeu.total }, { quantos: 1, total: 1 });
+    await host.esperar("resultado");
+    await volta.esperar("resultado");
+
+    // A próxima é dela.
+    host.enviar({ tipo: "proxima" });
+    const segunda = await volta.esperar("pergunta");
+    assert.equal(segunda.indice, 1);
+    assert.ok(!segunda.espectador);
+    volta.enviar({ tipo: "responder", alternativaId: segunda.alternativas[0].id });
+    await volta.esperar("resposta-recebida");
+  });
+
+  it("no resultado: vê o resultado como quem assistiu, e joga a próxima", async () => {
+    const { codigo, host } = await prepararPartida();
+    const ana = await entrarJogador(codigo, "Ana");
+
+    host.enviar({ tipo: "comecar" });
+    const p = await ana.esperar("pergunta");
+    ana.enviar({ tipo: "responder", alternativaId: p.alternativas[0].id });
+    await host.esperar("resultado");
+
+    const caio = await entrarJogador(codigo, "Caio");
+    const resultado = await caio.esperar("resultado");
+    assert.equal(resultado.assistiu, true);
+    assert.ok(resultado.placar.some((j) => j.apelido === "Caio" && j.pontos === 0));
+
+    host.enviar({ tipo: "proxima" });
+    const segunda = await caio.esperar("pergunta");
+    caio.enviar({ tipo: "responder", alternativaId: segunda.alternativas[0].id });
+    await caio.esperar("resposta-recebida");
   });
 });

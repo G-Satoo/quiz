@@ -13,6 +13,8 @@
     "test:e2e": "node --test --test-concurrency=1 tests/e2e/*.test.js",
     "semear:catalogo": "node scripts/semear-catalogo.js",
     "semear:fila": "node scripts/semear-catalogo.js --fila",
+    "semear:salas": "node scripts/semear-salas.js",
+    "simular:sala": "node scripts/simular-sala.js",
     "admin": "node scripts/tornar-admin.js",
     "capturas": "node scripts/capturas.js",
     "capas:catalogo": "node scripts/capas-catalogo.js"
