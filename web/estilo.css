@@ -103,6 +103,8 @@ button.discreto {
 }
 
 button.discreto:hover { color: var(--texto); border-color: var(--texto-fraco); filter: none; }
+/* Desligado não acende ao passar o mouse: acender diz "dá para clicar". */
+button.discreto:disabled:hover { color: var(--texto-fraco); border-color: var(--borda); }
 
 /* ----- Avisos ----- */
 

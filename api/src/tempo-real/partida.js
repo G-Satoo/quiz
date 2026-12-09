@@ -249,27 +249,15 @@ export async function fecharPergunta(codigo) {
 
   for (const resposta of respostas) {
     const acertou = resposta.alternativaId === correta.id;
-    let ganhos = 0;
-    let bonus = 0;
-    let sequencia = 0;
+    const sequencia = acertou ? (sequenciasAntes[resposta.jogadorId] ?? 0) + 1 : 0;
+    const meu = resultadoDaResposta(pergunta, resposta, sequencia);
 
-    if (acertou) {
-      sequencia = (sequenciasAntes[resposta.jogadorId] ?? 0) + 1;
+    if (meu.acertou) {
       sequencias[resposta.jogadorId] = sequencia;
-
-      const base = pontosDoAcerto(pergunta.segundos, resposta.decorridoMs);
-      bonus = bonusDaSequencia(base, sequencia);
-      ganhos = base + bonus;
-      await salas.somarPontos(codigo, resposta.jogadorId, ganhos);
+      await salas.somarPontos(codigo, resposta.jogadorId, meu.ganhos);
     }
 
-    porJogador.set(resposta.jogadorId, {
-      acertou,
-      ganhos,
-      bonus,
-      sequencia,
-      alternativaId: resposta.alternativaId
-    });
+    porJogador.set(resposta.jogadorId, meu);
   }
 
   await salas.gravarSequencias(codigo, sequencias);
@@ -278,24 +266,134 @@ export async function fecharPergunta(codigo) {
 
   const placar = await salas.lerPlacar(codigo);
 
-  // Quantos escolheram cada alternativa — é o gráfico que o
-  // apresentador mostra e a parte mais divertida de um quiz ao
-  // vivo: ver que metade da sala caiu na mesma pegadinha.
-  const distribuicao = pergunta.alternativas.map((a) => ({
+  return {
+    indice,
+    ultima: indice === perguntas.length - 1,
+    alternativaCorretaId: correta.id,
+    distribuicao: distribuir(pergunta, respostas),
+    placar,
+    porJogador
+  };
+}
+
+/**
+ * O que um jogador ganhou numa pergunta, sabendo a sequência de
+ * acertos com que ele chegou nela (contando esta).
+ *
+ * Separado de fecharPergunta porque quem volta à sala durante o
+ * resultado precisa ver o MESMO veredito que os outros viram no
+ * fechamento — e duas contas escritas em dois lugares acabam
+ * discordando um dia.
+ */
+function resultadoDaResposta(pergunta, resposta, sequencia) {
+  const correta = pergunta.alternativas.find((a) => a.correta);
+  const acertou = resposta.alternativaId === correta.id;
+
+  if (!acertou) {
+    return { acertou, ganhos: 0, bonus: 0, sequencia: 0, alternativaId: resposta.alternativaId };
+  }
+
+  const base = pontosDoAcerto(pergunta.segundos, resposta.decorridoMs);
+  const bonus = bonusDaSequencia(base, sequencia);
+  return { acertou, ganhos: base + bonus, bonus, sequencia, alternativaId: resposta.alternativaId };
+}
+
+/**
+ * Quantos escolheram cada alternativa — é o gráfico que o
+ * apresentador mostra e a parte mais divertida de um quiz ao
+ * vivo: ver que metade da sala caiu na mesma pegadinha.
+ */
+function distribuir(pergunta, respostas) {
+  return pergunta.alternativas.map((a) => ({
     id: a.id,
     texto: a.texto,
     correta: a.correta,
     escolhas: respostas.filter((r) => r.alternativaId === a.id).length
   }));
+}
 
-  return {
+/**
+ * O que mandar a um jogador que volta à sala com a partida andando
+ * — recarregou a página, a rede caiu, trocou de aba no celular.
+ *
+ * Sem isto ele ficava na tela de entrada até a PRÓXIMA pergunta,
+ * como se tivesse sido expulso, e perdia a que estava no ar.
+ *
+ * Devolve as mensagens na ordem em que a tela as espera (a mesma
+ * do fechamento: o veredito pessoal antes do resultado da sala).
+ * Na sala de espera e depois do fim, não há o que mandar.
+ */
+export async function situacaoParaQuemVolta(codigo, jogadorId) {
+  const { fase, indice, inicioMs } = await salas.lerPerguntaAberta(codigo);
+  if ((fase !== "pergunta" && fase !== "resultado") || indice === null) return [];
+
+  const perguntas = await salas.lerPerguntas(codigo);
+  const pergunta = perguntas?.[indice];
+  if (!pergunta) return [];
+
+  const respostas = await salas.lerRespostas(codigo, indice);
+  const minha = respostas.find((r) => r.jogadorId === jogadorId);
+
+  if (fase === "pergunta") {
+    // O tempo que SOBRA, e não o da pergunta inteira: o cronômetro
+    // da tela tem de zerar junto com o do servidor.
+    const restanteMs = pergunta.segundos * 1000 - (Date.now() - inicioMs);
+    const mensagens = [{
+      ...paraOsJogadores(pergunta, indice, perguntas.length),
+      segundos: Math.max(0, Math.ceil(restanteMs / 1000)),
+      // Já tinha respondido antes de cair: a tela marca a escolha
+      // e trava, em vez de oferecer uma segunda resposta que o
+      // servidor recusaria.
+      suaResposta: minha?.alternativaId ?? null
+    }];
+    if (minha) mensagens.push({ tipo: "resposta-recebida" });
+    return mensagens;
+  }
+
+  // Resultado na tela. As sequências gravadas já são as de DEPOIS
+  // desta pergunta: quem acertou está lá com a sequência que fez.
+  const mensagens = [];
+  if (minha) {
+    const sequencias = await salas.lerSequencias(codigo);
+    mensagens.push({ tipo: "sua-resposta", ...resultadoDaResposta(pergunta, minha, sequencias[jogadorId] ?? 0) });
+  }
+
+  mensagens.push({
+    tipo: "resultado",
     indice,
     ultima: indice === perguntas.length - 1,
-    alternativaCorretaId: correta.id,
-    distribuicao,
-    placar,
-    porJogador
-  };
+    alternativaCorretaId: pergunta.alternativas.find((a) => a.correta).id,
+    distribuicao: distribuir(pergunta, respostas),
+    placar: await salas.lerPlacar(codigo)
+  });
+  return mensagens;
+}
+
+/**
+ * Tira do ar a pergunta aberta SEM contar ponto. É o que acontece
+ * quando o apresentador encerra a partida no meio de uma pergunta:
+ * quem ainda não respondeu não teve a chance, então ela não vale
+ * para ninguém.
+ *
+ * Reserva o fechamento como os outros caminhos (ver
+ * salas.reservarFechamento): se a última resposta fechou a pergunta
+ * um instante antes, ela já contou, e fica contada. Nesse caso
+ * espera esse fechamento terminar — senão o fim da partida saía
+ * com o placar sem esses pontos, e o resultado da pergunta chegava
+ * às telas DEPOIS do pódio.
+ */
+export async function descartarPerguntaAberta(codigo) {
+  cancelarCronometro(codigo);
+
+  const { fase, indice } = await salas.lerPerguntaAberta(codigo);
+  if (fase !== "pergunta") return;
+
+  if (await salas.reservarFechamento(codigo, indice)) return;
+
+  for (let i = 0; i < 100; i++) {
+    if ((await salas.lerPerguntaAberta(codigo)).fase !== "pergunta") return;
+    await new Promise((resolver) => setTimeout(resolver, 20));
+  }
 }
 
 /** Quantas pessoas já responderam a pergunta que está no ar. */

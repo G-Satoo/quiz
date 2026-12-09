@@ -5,7 +5,7 @@ entram pelo celular com um código, e as perguntas aparecem para
 todo mundo ao mesmo tempo — com cronômetro e placar atualizando em
 tempo real.
 
-`Node 22` · `PostgreSQL 16` · `Redis 7` · `WebSocket` · `Docker Compose` · `Playwright` · `269 testes`
+`Node 22` · `PostgreSQL 16` · `Redis 7` · `WebSocket` · `Docker Compose` · `Playwright` · `280 testes`
 
 ![testes](https://github.com/G-Satoo/quiz/actions/workflows/testes.yml/badge.svg)
 
@@ -273,9 +273,19 @@ juntas atravessam um `if`.
 continua na sala, marcado como desconectado, e volta com a
 pontuação intacta mandando de volta o id que recebeu. Se a queda
 apagasse a pessoa, reconectar seria recusado por "apelido em uso"
-— pelo próprio fantasma dela. Na sala de espera, ao contrário,
+— pelo próprio fantasma dela. E volta para onde a sala está: a
+pergunta no ar (com o tempo que sobra e a escolha que já tinha
+feito) ou o resultado no telão — e não para a tela de entrada,
+esperando a pergunta seguinte. Na sala de espera, ao contrário,
 quem fecha a aba some: ninguém quer um saguão cheio de gente que
 desistiu.
+
+**A partida pode acabar antes da última pergunta.** No telão,
+“Encerrar partida” leva todo mundo ao pódio com o placar de agora;
+a pergunta que estiver no ar não conta para ninguém, porque nem
+todos tiveram a chance de responder. O fim é o de sempre: resultado
+gravado, ranking e estrelas. (“Encerrar pergunta”, ao lado, só fecha
+a pergunta e segue a partida.)
 
 **O apresentador cair não derruba a sala.** Ele tem 90 segundos
 para voltar. Antes a sala era encerrada na hora, e isso tornava o
@@ -299,7 +309,7 @@ docker compose --profile teste up -d db-teste redis-teste
 npm run test:integracao  # contra Postgres e Redis de verdade
 
 npx playwright install chromium   # só na primeira vez
-npm run test:e2e         # um navegador joga uma partida pelas telas
+npm run test:e2e         # um navegador joga uma partida e modera pelas telas
 ```
 
 Os de integração sobem o Express numa porta aleatória e falam com
@@ -318,7 +328,15 @@ defeito real: a tela do jogador só aceitava resposta na primeira
 pergunta de cada partida, e os testes de integração passavam todos —
 eles falam com o servidor, e o erro estava no JavaScript da página.
 Agora um navegador de verdade abre o telão e o celular, e joga até
-o pódio.
+o pódio. Outro teste recarrega o celular no meio de uma pergunta (e
+confere que ele volta para ela) e encerra a partida pelo telão.
+
+O mesmo vale para a moderação (`tests/e2e/moderacao.test.js`): o
+aviso do editor enquanto se digita “hoje”, a contestação enviada pela
+notificação, a fila do administrador com a caixa da contestação, a
+sugestão e o recado da IA, o título datado que devolve o quiz ao
+catálogo e a recusa por gabarito que a segunda verificação não
+confirmou. Cada pessoa é um navegador separado, com a própria conta.
 
 ## API
 
@@ -403,6 +421,7 @@ Mensagens são JSON com um campo `tipo`.
 | `{ tipo: "comecar" }` | o dono inicia a partida |
 | `{ tipo: "responder", alternativaId }` | o jogador responde |
 | `{ tipo: "proxima" }` | o dono avança |
+| `{ tipo: "encerrar-partida" }` | o dono termina a partida antes da última pergunta |
 | `{ tipo: "avaliar", nota }` | o jogador dá nota ao quiz, depois do fim |
 
 **Do servidor:**
@@ -411,7 +430,7 @@ Mensagens são JSON com um campo `tipo`.
 |---|---|
 | `{ tipo: "bem-vindo", papel, sala, ... }` | entrou com sucesso |
 | `{ tipo: "jogadores", jogadores: [...] }` | a lista mudou (cada um com `online`) |
-| `{ tipo: "pergunta", enunciado, alternativas, segundos }` | uma pergunta abriu |
+| `{ tipo: "pergunta", enunciado, alternativas, segundos }` | uma pergunta abriu (a quem volta à sala, também, com o tempo que sobra e `suaResposta`) |
 | `{ tipo: "respondeu", quantos, total }` | alguém respondeu (só para o apresentador) |
 | `{ tipo: "sua-resposta", acertou, ganhos, bonus, sequencia }` | o resultado daquele jogador, só para ele |
 | `{ tipo: "resultado", distribuicao, placar }` | a pergunta fechou |

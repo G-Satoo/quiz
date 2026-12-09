@@ -284,8 +284,9 @@ function tratar(mensagem) {
     $("titulo-sala").textContent = mensagem.sala.titulo;
     $("meu-apelido").textContent = mensagem.voce.apelido;
 
-    // Se a partida já estava rolando quando reconectei, a
-    // próxima pergunta me recoloca no jogo sozinha.
+    // Se a partida já estava rolando quando reconectei, o servidor
+    // manda em seguida a pergunta no ar (com o tempo que sobra) ou o
+    // resultado que está no telão — e é essa mensagem que troca a tela.
     if (mensagem.sala.fase === "aguardando") mostrar("espera");
     return;
   }
@@ -381,6 +382,11 @@ function mostrarPergunta(mensagem) {
       evento.preventDefault();
       responder();
     });
+
+    // Voltando à pergunta depois de recarregar: a escolha que já
+    // tinha feito continua marcada (a trava chega logo depois, na
+    // confirmação "resposta-recebida").
+    if (mensagem.suaResposta === alternativa.id) item.classList.add("escolhida");
 
     lista.append(item);
   }

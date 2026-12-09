@@ -374,6 +374,8 @@ async function tratar(socket, mensagem) {
       return responder(socket, mensagem);
     case "proxima":
       return proxima(socket);
+    case "encerrar-partida":
+      return encerrarPartida(socket);
     case "avaliar":
       return avaliar(socket, mensagem);
     default:
@@ -558,6 +560,14 @@ async function entrar(socket, { codigo: bruto, apelido, jogadorId: anterior }) {
   // garante que a tela de todos converge para o mesmo estado —
   // quem perdeu uma mensagem no meio se corrige sozinho.
   await transmitirJogadores(codigo);
+
+  // Partida andando: a pergunta no ar (com o tempo que sobra) ou o
+  // resultado na tela. Vale para quem volta e para quem chega
+  // atrasado — os dois estariam olhando para uma tela parada até a
+  // próxima pergunta.
+  for (const mensagem of await partida.situacaoParaQuemVolta(codigo, jogadorId)) {
+    enviar(socket, mensagem);
+  }
 }
 
 // ============================================================
@@ -695,29 +705,61 @@ async function abrirPerguntaDaSala(codigo, indice) {
     aoFechar: () => encerrarPergunta(codigo).catch((erro) => console.error(erro))
   });
 
-  if (!aberta) {
-    // Não há pergunta neste índice: a partida acabou.
-    await salas.mudarFase(codigo, "encerrada");
-    const placar = await salas.lerPlacar(codigo);
+  // Não há pergunta neste índice: a partida acabou.
+  if (!aberta) await terminarPartida(codigo);
+}
 
-    // Grava ANTES de anunciar o fim: a tela final oferece as
-    // estrelas de avaliação, e a avaliação exige o resultado
-    // gravado. Na ordem inversa, quem clicasse rápido receberia
-    // "a partida não terminou" de uma partida que terminou.
-    //
-    // Se o banco falhar, a partida termina mesmo assim. Perder o
-    // ranking de uma partida é ruim; travar 30 pessoas numa tela
-    // sem fim é pior.
-    try {
-      const sala = await salas.ler(codigo);
-      const contas = await salas.lerContas(codigo);
-      await partida.gravarResultados(codigo, sala.quizId, placar, contas);
-    } catch (erro) {
-      console.error("Não consegui gravar o resultado da partida", codigo, erro);
-    }
+/**
+ * O fim da partida: a do jeito normal (passou da última pergunta) e
+ * a encerrada antes pelo apresentador terminam do mesmo jeito.
+ */
+async function terminarPartida(codigo) {
+  await salas.mudarFase(codigo, "encerrada");
+  const placar = await salas.lerPlacar(codigo);
 
-    transmitir(codigo, { tipo: "fim", placar });
+  // Grava ANTES de anunciar o fim: a tela final oferece as
+  // estrelas de avaliação, e a avaliação exige o resultado
+  // gravado. Na ordem inversa, quem clicasse rápido receberia
+  // "a partida não terminou" de uma partida que terminou.
+  //
+  // Se o banco falhar, a partida termina mesmo assim. Perder o
+  // ranking de uma partida é ruim; travar 30 pessoas numa tela
+  // sem fim é pior.
+  try {
+    const sala = await salas.ler(codigo);
+    const contas = await salas.lerContas(codigo);
+    await partida.gravarResultados(codigo, sala.quizId, placar, contas);
+  } catch (erro) {
+    console.error("Não consegui gravar o resultado da partida", codigo, erro);
   }
+
+  transmitir(codigo, { tipo: "fim", placar });
+}
+
+/**
+ * O apresentador termina a partida antes da última pergunta — a
+ * aula acabou, metade da sala foi embora. Vale o placar de agora:
+ * a pergunta que estiver no ar é descartada (quem ainda não
+ * respondeu não teve a chance), e o resto é o fim de sempre —
+ * resultado gravado, pódio, estrelas de avaliação.
+ */
+async function encerrarPartida(socket) {
+  if (!exigirApresentador(socket)) return;
+
+  const codigo = socket.sala;
+  const sala = await salas.ler(codigo);
+  if (!sala) return recusar(socket, "sala-inexistente", "Sala não encontrada");
+
+  // Erros de regra, como os do "comecar": não derrubam a conexão.
+  if (sala.fase === "aguardando") {
+    return enviar(socket, { tipo: "erro", codigo: "nao-comecou", mensagem: "A partida ainda não começou" });
+  }
+  if (sala.fase === "encerrada") {
+    return enviar(socket, { tipo: "erro", codigo: "ja-terminou", mensagem: "A partida já terminou" });
+  }
+
+  await partida.descartarPerguntaAberta(codigo);
+  await terminarPartida(codigo);
 }
 
 /** Um jogador responde. */
@@ -769,6 +811,17 @@ async function proxima(socket) {
 
   const codigo = socket.sala;
   const { fase, indice } = await salas.lerPerguntaAberta(codigo);
+
+  // Só há "próxima" com a partida andando. Encerrada antes da
+  // última pergunta, um "proxima" atrasado (o clique duplo, a tela
+  // de outra aba) reabriria uma pergunta depois do pódio.
+  if (fase !== "pergunta" && fase !== "resultado") {
+    return enviar(socket, {
+      tipo: "erro",
+      codigo: fase === "encerrada" ? "ja-terminou" : "nao-comecou",
+      mensagem: fase === "encerrada" ? "A partida já terminou" : "A partida ainda não começou"
+    });
+  }
 
   // Avançar com a pergunta ainda aberta encerra ela antes —
   // acontece quando o apresentador vê que todo mundo já respondeu

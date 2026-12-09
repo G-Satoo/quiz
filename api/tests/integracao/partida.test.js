@@ -16,11 +16,13 @@ import { subirServidor } from "../ajuda/servidor.js";
 import { pool } from "../../db/pool.js";
 import { conectar } from "../ajuda/cliente-ws.js";
 import { MIN_PERGUNTAS } from "../../src/util/validacao.js";
+import { esquecerCronometro } from "../../src/tempo-real/partida.js";
 
 let servidor;
 let cliente;
 let baseWs;
 let abertas = [];
+let salas = [];
 
 before(async () => {
   await prepararBanco();
@@ -39,6 +41,13 @@ beforeEach(async () => {
 afterEach(async () => {
   for (const conexao of abertas) await conexao.fechar().catch(() => {});
   abertas = [];
+
+  // Teste que deixa uma pergunta no ar deixa também o cronômetro
+  // dela correndo. Dez segundos depois ele fecha a pergunta — às
+  // vezes já com o Redis desligado no fim da suíte, e cada um
+  // virava um "Connection is closed" no log de uma suíte que passou.
+  for (const codigo of salas) esquecerCronometro(codigo);
+  salas = [];
 });
 
 after(async () => {
@@ -117,6 +126,7 @@ async function prepararPartida({ publicar = true, total = TOTAL, config = {} } =
   }
 
   const { dados } = await cliente.post("/api/salas", { quiz_id: criado.quiz.id, ...config });
+  salas.push(dados.sala.codigo);
   const cookie = cliente.cookieAtual;
 
   const host = await abrir({ cookie });
@@ -662,6 +672,7 @@ describe("partida com quantidade e tempo escolhidos", () => {
 /** Abre outra sala para um quiz que já existe (e já foi publicado). */
 async function abrirSalaDe(quizId) {
   const { dados } = await cliente.post("/api/salas", { quiz_id: quizId });
+  salas.push(dados.sala.codigo);
   const host = await abrir({ cookie: cliente.cookieAtual });
   host.enviar({ tipo: "apresentar", codigo: dados.sala.codigo });
   await host.esperar("bem-vindo");
@@ -857,5 +868,177 @@ describe("sequência de acertos", () => {
     const quarta = await ana.esperar("sua-resposta");
     assert.equal(quarta.sequencia, 1);
     assert.equal(quarta.bonus, 0);
+  });
+});
+
+// ============================================================
+// Voltar à sala com a partida andando
+//
+// Antes, quem recarregava a página no meio de uma pergunta caía na
+// tela de entrada e ficava lá até a PRÓXIMA — perdia a que estava
+// no ar e parecia ter sido expulso. O servidor só mandava o
+// "bem-vindo"; a tela do jogador esperava a pergunta seguinte para
+// trocar de tela.
+// ============================================================
+
+/** A aba recarrega: conexão nova, com o id que ela tinha guardado. */
+async function voltar(codigo, jogador, apelido) {
+  await jogador.fechar();
+  const volta = await abrir();
+  volta.enviar({ tipo: "entrar", codigo, apelido, jogadorId: jogador.id });
+  const bemVindo = await volta.esperar("bem-vindo");
+  assert.equal(bemVindo.voce.retomou, true);
+  return volta;
+}
+
+describe("voltar à sala com a partida andando", () => {
+  it("no meio da pergunta: recebe a pergunta de novo, com o tempo que sobra e a escolha que fez", async () => {
+    const { codigo, host } = await prepararPartida();
+    const ana = await entrarJogador(codigo, "Ana");
+    // Com a Bia, a resposta da Ana não fecha a pergunta.
+    const bia = await entrarJogador(codigo, "Bia");
+
+    host.enviar({ tipo: "comecar" });
+    const pergunta = await ana.esperar("pergunta");
+    await bia.esperar("pergunta");
+
+    const brasilia = pergunta.alternativas.find((a) => a.texto === "Brasília");
+    ana.enviar({ tipo: "responder", alternativaId: brasilia.id });
+    await ana.esperar("resposta-recebida");
+
+    const volta = await voltar(codigo, ana, "Ana");
+    const denovo = await volta.esperar("pergunta");
+
+    assert.equal(denovo.indice, 0);
+    assert.equal(denovo.enunciado, "Capital do Brasil?");
+    assert.ok(denovo.segundos >= 1 && denovo.segundos <= 10, `sobram ${denovo.segundos} s`);
+    assert.equal(denovo.suaResposta, brasilia.id);
+    // A regra de sempre vale para o reenvio: o gabarito não viaja.
+    assert.ok(denovo.alternativas.every((a) => !("correta" in a)));
+    // Já tinha respondido: a tela trava em vez de oferecer outra resposta.
+    await volta.esperar("resposta-recebida");
+
+    // E quem não tinha respondido volta com nada marcado, e responde.
+    const biaVolta = await voltar(codigo, bia, "Bia");
+    const daBia = await biaVolta.esperar("pergunta");
+    assert.equal(daBia.suaResposta, null);
+    biaVolta.enviar({ tipo: "responder", alternativaId: brasilia.id });
+
+    // As duas responderam: a pergunta fecha e a Ana, na conexão nova, vê.
+    const resultado = await volta.esperar("resultado");
+    assert.equal(resultado.indice, 0);
+    assert.deepEqual(resultado.placar.map((p) => p.apelido).sort(), ["Ana", "Bia"]);
+  });
+
+  it("no resultado: recebe o próprio veredito e o resultado da sala, iguais aos que perdeu", async () => {
+    const { codigo, host } = await prepararPartida();
+    const ana = await entrarJogador(codigo, "Ana");
+    const bia = await entrarJogador(codigo, "Bia");
+
+    host.enviar({ tipo: "comecar" });
+    const pergunta = await ana.esperar("pergunta");
+    await bia.esperar("pergunta");
+    const certa = pergunta.alternativas.find((a) => a.texto === "Brasília");
+    const errada = pergunta.alternativas.find((a) => a.texto === "Recife");
+    ana.enviar({ tipo: "responder", alternativaId: certa.id });
+    bia.enviar({ tipo: "responder", alternativaId: errada.id });
+
+    const antes = await ana.esperar("sua-resposta");
+    const resultadoAntes = await ana.esperar("resultado");
+
+    const volta = await voltar(codigo, ana, "Ana");
+    const meu = await volta.esperar("sua-resposta");
+    const resultado = await volta.esperar("resultado");
+
+    assert.deepEqual({ ...meu, tipo: undefined }, { ...antes, tipo: undefined });
+    assert.equal(meu.acertou, true);
+    assert.ok(meu.ganhos > 0);
+    assert.deepEqual(resultado.distribuicao, resultadoAntes.distribuicao);
+    assert.deepEqual(resultado.placar, resultadoAntes.placar);
+    assert.equal(resultado.alternativaCorretaId, certa.id);
+  });
+
+  it("na sala de espera, nada além do bem-vindo", async () => {
+    const { codigo } = await prepararPartida();
+    const ana = await entrarJogador(codigo, "Ana");
+    const volta = await voltar(codigo, ana, "Ana");
+
+    await assert.rejects(volta.esperar("pergunta", 300));
+    await assert.rejects(volta.esperar("resultado", 50));
+  });
+});
+
+// ============================================================
+// Encerrar a partida antes da última pergunta
+// ============================================================
+
+describe("encerrar a partida antes do fim", () => {
+  it("no meio da pergunta: vai ao pódio com o placar de antes, e a pergunta no ar não conta", async () => {
+    const { codigo, host } = await prepararPartida();
+    const ana = await entrarJogador(codigo, "Ana");
+    const bia = await entrarJogador(codigo, "Bia");
+
+    // Pergunta 1 inteira: as duas pontuam.
+    host.enviar({ tipo: "comecar" });
+    for (const jogadora of [ana, bia]) {
+      const p = await jogadora.esperar("pergunta");
+      jogadora.enviar({ tipo: "responder", alternativaId: p.alternativas.find((a) => a.texto === "Brasília").id });
+    }
+    const depoisDaPrimeira = await host.esperar("resultado");
+
+    // Pergunta 2 no ar; só a Ana responde (certo) antes de encerrar.
+    host.enviar({ tipo: "proxima" });
+    const segunda = await ana.esperar("pergunta");
+    await bia.esperar("pergunta");
+    ana.enviar({ tipo: "responder", alternativaId: segunda.alternativas.find((a) => a.texto === "Amazonas").id });
+    await ana.esperar("resposta-recebida");
+
+    host.enviar({ tipo: "encerrar-partida" });
+
+    const fim = await host.esperar("fim");
+    await ana.esperar("fim");
+    await bia.esperar("fim");
+    assert.deepEqual(fim.placar, depoisDaPrimeira.placar);
+
+    // Gravado como qualquer fim: vale ranking e libera a avaliação.
+    const { rows } = await pool.query(
+      "SELECT apelido, pontos FROM resultados WHERE sala = $1 ORDER BY posicao", [codigo]
+    );
+    assert.deepEqual(rows, fim.placar.map((p) => ({ apelido: p.apelido, pontos: p.pontos })));
+    ana.enviar({ tipo: "avaliar", nota: 4 });
+    await ana.esperar("avaliacao-recebida");
+
+    // Depois do fim, nada reabre: nem resposta atrasada, nem "próxima".
+    bia.enviar({ tipo: "responder", alternativaId: segunda.alternativas[0].id });
+    assert.equal((await bia.esperar("erro")).codigo, "nao-ha-pergunta-aberta");
+    host.enviar({ tipo: "proxima" });
+    assert.equal((await host.esperar("erro")).codigo, "ja-terminou");
+    await assert.rejects(ana.esperar("pergunta", 300));
+  });
+
+  it("no resultado: termina com o placar daquela pergunta", async () => {
+    const { codigo, host } = await prepararPartida();
+    const ana = await entrarJogador(codigo, "Ana");
+
+    host.enviar({ tipo: "comecar" });
+    const p = await ana.esperar("pergunta");
+    ana.enviar({ tipo: "responder", alternativaId: p.alternativas.find((a) => a.texto === "Brasília").id });
+    const resultado = await host.esperar("resultado");
+
+    host.enviar({ tipo: "encerrar-partida" });
+    const fim = await ana.esperar("fim");
+    assert.deepEqual(fim.placar, resultado.placar);
+    assert.ok(fim.placar[0].pontos > 0);
+  });
+
+  it("só o apresentador encerra, e só com a partida andando", async () => {
+    const { codigo, host } = await prepararPartida();
+    const ana = await entrarJogador(codigo, "Ana");
+
+    host.enviar({ tipo: "encerrar-partida" });
+    assert.equal((await host.esperar("erro")).codigo, "nao-comecou");
+
+    ana.enviar({ tipo: "encerrar-partida" });
+    assert.equal((await ana.esperar("erro")).codigo, "nao-autorizado");
   });
 });

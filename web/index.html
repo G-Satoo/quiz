@@ -295,7 +295,10 @@
         <div class="contagem" style="flex:1;margin:0">
           <strong id="responderam">0</strong> de <span id="total-jogadores">0</span> já responderam
         </div>
-        <button id="botao-encerrar" class="discreto">Encerrar agora</button>
+        <!-- "pergunta" e "partida" escritos por extenso: lado a lado,
+             dois "Encerrar" sem complemento eram o mesmo botão. -->
+        <button id="botao-encerrar" class="discreto">Encerrar pergunta</button>
+        <button type="button" class="discreto botao-encerrar-partida">Encerrar partida</button>
       </div>
     </section>
 
@@ -310,7 +313,11 @@
       <h2>Placar</h2>
       <ol class="placar" id="placar"></ol>
 
-      <button id="botao-proxima" style="margin-top:20px">Próxima pergunta</button>
+      <div style="display:flex;align-items:center;gap:16px;margin-top:20px">
+        <button id="botao-proxima">Próxima pergunta</button>
+        <!-- Na última pergunta some: "Ver placar final" já é o fim. -->
+        <button type="button" class="discreto botao-encerrar-partida" id="encerrar-no-resultado">Encerrar partida</button>
+      </div>
     </section>
 
     <!-- 6. Fim -->
@@ -344,7 +351,7 @@
 import { criarConexao, pintarEstado } from "./conexao.js";
 import { artePorCategoria, coresDaCategoria } from "./capas.js";
 import { SEM_AUTOR, fundoDoPerfil, montarAvatar, montarAvatarSemRosto } from "./avatar.js";
-import { confirmarCopia } from "./confirmar.js";
+import { confirmar, confirmarCopia } from "./confirmar.js";
 import { vigiarNome } from "./nome-livre.js";
 import { montarPodio } from "./podio.js";
 import { chipsDoQuiz } from "./info-card.js";
@@ -2014,6 +2021,7 @@ function mostrarResultado(mensagem) {
 
   $("titulo-resultado").textContent = `Resultado da pergunta ${mensagem.indice + 1}`;
   $("botao-proxima").textContent = mensagem.ultima ? "Ver placar final" : "Próxima pergunta";
+  $("encerrar-no-resultado").classList.toggle("escondido", mensagem.ultima);
 
   const maximo = Math.max(1, ...mensagem.distribuicao.map((d) => d.escolhas));
   const lista = $("distribuicao");
@@ -2101,6 +2109,23 @@ function desenharQr(codigo) {
 $("botao-comecar").addEventListener("click", () => conexao.enviar({ tipo: "comecar" }));
 $("botao-proxima").addEventListener("click", () => conexao.enviar({ tipo: "proxima" }));
 $("botao-encerrar").addEventListener("click", () => conexao.enviar({ tipo: "proxima" }));
+
+// Terminar antes da última pergunta: a aula acabou, metade da sala
+// foi embora. Pede confirmação porque não tem volta — e diz o que
+// acontece com a pergunta que está no ar, que é a dúvida de quem clica.
+for (const botao of document.querySelectorAll(".botao-encerrar-partida")) {
+  botao.addEventListener("click", async () => {
+    const noMeioDaPergunta = !$("tela-pergunta").classList.contains("escondido");
+    const ok = await confirmar({
+      titulo: "Encerrar a partida agora?",
+      texto: "Ela termina com o placar de agora e vai direto para o pódio." +
+        (noMeioDaPergunta ? " A pergunta que está no ar não conta para ninguém." : ""),
+      sim: "Encerrar partida",
+      nao: "Continuar jogando"
+    });
+    if (ok) conexao.enviar({ tipo: "encerrar-partida" });
+  });
+}
 </script>
 </body>
 </html>

@@ -27,7 +27,7 @@ import assert from "node:assert/strict";
 import { chromium } from "playwright";
 
 import { prepararBanco, limpar, encerrarConexoes } from "../ajuda/banco.js";
-import { subirServidor } from "../ajuda/servidor.js";
+import { criarCliente, subirServidor } from "../ajuda/servidor.js";
 import { MIN_PERGUNTAS } from "../../src/util/validacao.js";
 
 let servidor;
@@ -138,6 +138,76 @@ describe("uma partida pelas telas", () => {
     await celular.locator("#tela-fim").waitFor();
     assert.equal(await celular.locator("#colocacao").textContent(), "1º lugar");
     await celular.locator("#podio .degrau-1.eu").waitFor();
+
+    assert.deepEqual(erros, []);
+
+    await contextoTelao.close();
+    await contextoCelular.close();
+  });
+
+  it("quem recarrega no meio da pergunta continua nela, e o telão encerra a partida antes do fim", async () => {
+    // Conta e quiz próprios: o teste roda sozinho, sem depender do anterior.
+    const dono = criarCliente(base);
+    await dono.post("/api/usuarios", { nome: "Professora", email: "professora@exemplo.com", senha: "uma-senha-boa" });
+    const { dados } = await dono.post("/api/quizzes", { titulo: "Quiz curto", perguntas: perguntas() });
+    await dono.post(`/api/quizzes/${dados.quiz.id}/publicar`);
+
+    const contextoTelao = await navegador.newContext();
+    const corte = dono.cookieAtual.indexOf("=");
+    await contextoTelao.addCookies([{ name: dono.cookieAtual.slice(0, corte), value: dono.cookieAtual.slice(corte + 1), url: base }]);
+    const telao = await contextoTelao.newPage();
+    const contextoCelular = await navegador.newContext({ viewport: { width: 390, height: 800 } });
+    const celular = await contextoCelular.newPage();
+
+    const erros = [];
+    telao.on("pageerror", (erro) => erros.push(`telão: ${erro.message}`));
+    celular.on("pageerror", (erro) => erros.push(`celular: ${erro.message}`));
+
+    await telao.goto(`${base}/quiz.html?id=${dados.quiz.id}`);
+    await telao.locator("#titulo", { hasText: "Quiz curto" }).waitFor({ timeout: 5000 });
+    await telao.locator("#botao-jogar").click();
+    await telao.locator("#tela-espera").waitFor();
+    const codigo = (await telao.locator("#codigo").textContent()).trim();
+
+    await celular.goto(`${base}/jogar.html?codigo=${codigo}`);
+    await celular.locator("#apelido").fill("Bia");
+    await celular.locator("#botao").click();
+    await celular.locator("#tela-espera").waitFor();
+    await telao.locator("#lista li", { hasText: "Bia" }).waitFor();
+    await telao.locator("#botao-comecar").click();
+
+    // ----- Recarrega com a pergunta 1 no ar -----
+    // Antes, caía na tela de entrada (como se tivesse sido expulsa) e
+    // perdia a pergunta. Agora volta para ela, com o tempo que sobra.
+    await celular.locator("#posicao", { hasText: "Pergunta 1 de" }).waitFor();
+    await celular.reload();
+    await celular.locator("#tela-pergunta").waitFor({ timeout: 5000 });
+    assert.equal(await celular.locator("#tela-entrada").isVisible(), false);
+    assert.match(await celular.locator("#posicao").textContent(), /^Pergunta 1 de/);
+    assert.ok(Number(await celular.locator("#cronometro").textContent()) <= 10);
+
+    await celular.locator("#alternativas li", { hasText: /^[A-F]Certa$/ }).click();
+    await celular.locator("#tela-resultado").waitFor();
+    assert.equal(await celular.locator("#veredito").textContent(), "Acertou!");
+
+    // ----- Pergunta 2 no ar: o telão encerra a partida -----
+    await telao.locator("#botao-proxima").click();
+    await celular.locator("#posicao", { hasText: "Pergunta 2 de" }).waitFor();
+    // Os dois "Encerrar" dizem o que encerram.
+    await telao.getByRole("button", { name: "Encerrar pergunta" }).waitFor();
+    await telao.locator("#tela-pergunta").getByRole("button", { name: "Encerrar partida" }).click();
+
+    const confirmacao = telao.locator(".janela-confirmar");
+    await confirmacao.waitFor();
+    assert.match(await confirmacao.textContent(), /pergunta que está no ar não conta/);
+    await confirmacao.getByRole("button", { name: "Encerrar partida" }).click();
+
+    // Pódio nas duas telas, com os pontos da pergunta 1.
+    await telao.locator("#tela-fim").waitFor();
+    await telao.locator("#podio .degrau-1 .nome-podio", { hasText: "Bia" }).waitFor();
+    await celular.locator("#tela-fim").waitFor();
+    assert.equal(await celular.locator("#colocacao").textContent(), "1º lugar");
+    await celular.locator("#caixa-avaliar").waitFor();
 
     assert.deepEqual(erros, []);
 

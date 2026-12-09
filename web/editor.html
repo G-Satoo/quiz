@@ -1124,7 +1124,10 @@ function desenharPergunta(pergunta, indice) {
       alternativa.texto = texto.value;
     });
 
-    const tirar = botaoIcone("✕", pergunta.alternativas.length <= MINIMO_ALTERNATIVAS, () => {
+    // Travado (no catálogo ou já apresentado), o ✕ fica desligado como
+    // o resto da linha: sem ele, dava para tirar a alternativa certa
+    // da tela e outra aparecer verde no lugar, num quiz que nem salva.
+    const tirar = botaoIcone("✕", travado || pergunta.alternativas.length <= MINIMO_ALTERNATIVAS, () => {
       pergunta.alternativas.splice(posicao, 1);
 
       // Se a removida era a correta, a primeira assume — uma
