@@ -151,6 +151,97 @@
   </dialog>
 
   <!--
+    Configurar a sala, pelo telão. Muda o que foi escolhido ao abrir
+    (o quiz, quantas perguntas, quem entra, quantos cabem) sem fechar
+    a sala: o código é o mesmo, e quem está nela continua.
+
+    O quiz só muda entre uma partida e outra; o resto, a qualquer hora.
+    Banir é na hora, pelo WebSocket — não espera o "Salvar".
+  -->
+  <dialog id="janela-sala" class="janela janela-sala">
+    <form id="formulario-sala" method="dialog" novalidate>
+      <div class="cabeca-janela">
+        <h2 id="titulo-janela-sala">Configurar sala</h2>
+        <button type="button" class="discreto icone" id="fechar-sala" aria-label="Fechar">✕</button>
+      </div>
+      <p class="subtitulo" id="subtitulo-janela-sala">O código continua o mesmo: quem está na sala fica nela.</p>
+
+      <!-- Com a partida andando, nada disto aparece: quem apresenta só bane. -->
+      <div id="config-ajustes">
+      <fieldset class="secao-sala" id="secao-quiz">
+        <legend>Quiz</legend>
+        <div class="quiz-escolhido">
+          <strong id="config-titulo"></strong>
+          <button type="button" class="discreto" id="botao-trocar-quiz">Trocar de quiz</button>
+        </div>
+
+        <div id="escolher-quiz" class="escolher-quiz escondido">
+          <input type="search" id="busca-quiz-sala" maxlength="80" autocomplete="off"
+                 placeholder="Buscar pelo título, tema ou categoria" aria-label="Buscar quiz">
+          <ul class="lista-quiz-sala" id="lista-quiz-sala"></ul>
+        </div>
+
+        <label class="opcao-acesso opcao-jogar">
+          <input type="checkbox" id="config-joga">
+          <span><strong>Eu também jogo</strong> — respondo aqui no telão e entro no placar. Desligado, só apresento.</span>
+        </label>
+
+        <div class="campos-partida">
+          <div>
+            <label for="config-quantidade">Perguntas</label>
+            <input id="config-quantidade" type="number" inputmode="numeric" min="10" step="1">
+          </div>
+          <div>
+            <label for="config-segundos">Segundos por pergunta</label>
+            <input id="config-segundos" type="number" inputmode="numeric" min="10" max="300" step="1"
+                   placeholder="Cada uma com o seu">
+          </div>
+        </div>
+      </fieldset>
+
+      <fieldset class="secao-sala acesso-partida">
+        <legend>Quem pode entrar</legend>
+        <label class="opcao-acesso" id="config-opcao-publica">
+          <input type="radio" name="config-acesso" value="publica">
+          <span><strong>Pública</strong> — aparece no lobby, e qualquer pessoa entra</span>
+        </label>
+        <label class="opcao-acesso">
+          <input type="radio" name="config-acesso" value="privada">
+          <span><strong>Privada</strong> — só entra quem tiver a senha</span>
+        </label>
+        <div class="campo-senha-sala escondido" id="config-campo-senha">
+          <label for="config-senha" id="rotulo-config-senha">Senha da sala</label>
+          <input id="config-senha" type="text" maxlength="40" autocomplete="off"
+                 placeholder="Pelo menos 4 caracteres">
+        </div>
+        <p class="dica-acesso escondido" id="config-dica-acesso"></p>
+
+        <div class="campo-limite-sala">
+          <label for="config-limite">Máximo de jogadores</label>
+          <input id="config-limite" type="number" inputmode="numeric" min="2" max="200" step="1"
+                 placeholder="Até 200">
+          <p class="dica-acesso">Ninguém é tirado da sala por isso: o limite vale para quem chegar.</p>
+        </div>
+      </fieldset>
+
+      <div id="erro-sala" class="erro escondido" role="alert"></div>
+      <button type="submit" class="largo" id="botao-salvar-sala">Salvar</button>
+      </div>
+
+      <section class="secao-sala secao-jogadores">
+        <h3>Na sala agora <span class="contagem-config" id="config-total"></span></h3>
+        <ul class="lista-gerenciar" id="config-jogadores"></ul>
+        <p class="vazio escondido" id="config-ninguem">Ninguém na sala.</p>
+
+        <div id="bloco-banidos" class="escondido">
+          <h3>Banidos</h3>
+          <ul class="lista-gerenciar" id="config-banidos"></ul>
+        </div>
+      </section>
+    </form>
+  </dialog>
+
+  <!--
     Cartãozinho do autor: abre ao clicar no ícone de quem fez um
     quiz, ali mesmo, sem sair do catálogo. É montado no JavaScript
     a cada abertura.
@@ -283,17 +374,25 @@
 
     <!-- 3. Sala de espera -->
     <section id="tela-espera" class="escondido">
+      <!-- Só o código, sem endereço: quem joga já está no site, e entra
+           pelo código ou pelo lobby ("Salas abertas"). Sem QR pelo mesmo
+           motivo. -->
       <div class="cartao painel-codigo">
-        <div style="color:var(--texto-fraco);font-size:14px">entre em</div>
-        <div class="instrucao" style="margin:4px 0 18px"><strong id="endereco"></strong></div>
-        <div style="color:var(--texto-fraco);font-size:14px">com o código</div>
+        <div style="color:var(--texto-fraco);font-size:14px">código da sala</div>
         <div class="codigo-grande" id="codigo"></div>
 
-        <!-- Ou aponta a câmera: o QR leva direto à sala, com o
-             código já preenchido. -->
-        <div class="qr-sala" id="qr-sala" aria-label="QR code para entrar na sala"></div>
-        <div class="legenda-qr">ou aponte a câmera do celular</div>
         <div class="acesso-sala" id="acesso-sala"></div>
+      </div>
+
+      <!-- O que vai ser jogado. "Configurar sala" muda o quiz, quem pode
+           entrar e quantos cabem sem trocar o código: quem está aqui fica. -->
+      <div class="resumo-sala">
+        <div class="resumo-sala-texto">
+          <span class="rotulo-resumo">Quiz desta sala</span>
+          <strong class="titulo-resumo" id="titulo-quiz-sala"></strong>
+          <span class="detalhe-resumo" id="detalhe-quiz-sala"></span>
+        </div>
+        <button type="button" class="discreto botao-configurar" data-configurar>⚙ Configurar sala</button>
       </div>
 
       <div style="display:flex;align-items:center;gap:16px;margin:24px 0 10px">
@@ -302,6 +401,7 @@
       </div>
 
       <div class="contagem"><strong id="total">0</strong><span id="limite-telao"></span> jogador(es)</div>
+      <!-- O ✕ de cada um é banir: tira da sala e não deixa voltar. -->
       <ul class="jogadores" id="lista"></ul>
       <div id="ninguem" class="vazio">Ninguém ainda. Projete esta tela e espere.</div>
     </section>
@@ -316,22 +416,28 @@
       <div class="cartao">
         <div class="enunciado" id="enunciado"></div>
         <ul class="alternativas" id="alternativas"></ul>
+        <!-- Quem apresenta e joga responde aqui mesmo, clicando. -->
+        <p class="dica-jogar escondido" id="dica-jogar"></p>
       </div>
 
-      <div style="display:flex;align-items:center;gap:16px;margin-top:20px">
+      <div class="acoes-partida">
         <div class="contagem" style="flex:1;margin:0">
           <strong id="responderam">0</strong> de <span id="total-jogadores">0</span> já responderam
         </div>
-        <!-- "pergunta" e "partida" escritos por extenso: lado a lado,
-             dois "Encerrar" sem complemento eram o mesmo botão. -->
-        <button id="botao-encerrar" class="discreto">Encerrar pergunta</button>
-        <button type="button" class="discreto botao-encerrar-partida">Encerrar partida</button>
+        <!-- Nada de "Encerrar pergunta" nem "Encerrar partida": os pontos
+             dependem do tempo de cada um, e quem apresenta (que às vezes
+             joga) não corta a pergunta nem a partida. A pergunta fecha
+             sozinha. Com a partida andando, ele só bane — por aqui, porque
+             a lista de quem joga não está na tela. -->
+        <button type="button" class="discreto botao-configurar" data-configurar>⚙ Sala</button>
       </div>
     </section>
 
     <!-- 5. Resultado da pergunta -->
     <section id="tela-resultado" class="escondido">
       <h1 id="titulo-resultado">Resultado</h1>
+      <!-- Só para quem apresenta e joga: o próprio veredito, como no celular. -->
+      <p class="meu-veredito escondido" id="meu-veredito"></p>
 
       <div class="cartao">
         <ul class="alternativas" id="distribuicao"></ul>
@@ -342,10 +448,11 @@
            errou. O placar sai no fim. -->
       <p class="acertaram">O placar sai no fim da partida.</p>
 
-      <div style="display:flex;align-items:center;gap:16px;margin-top:20px">
+      <div class="acoes-partida">
+        <!-- Avançar depois do resultado não muda o tempo de ninguém: a
+             pergunta já fechou para todos. -->
         <button id="botao-proxima">Próxima pergunta</button>
-        <!-- Na última pergunta some: "Ver placar final" já é o fim. -->
-        <button type="button" class="discreto botao-encerrar-partida" id="encerrar-no-resultado">Encerrar partida</button>
+        <button type="button" class="discreto botao-configurar" data-configurar>⚙ Sala</button>
       </div>
     </section>
 
@@ -355,19 +462,18 @@
       <div class="podio" id="podio"></div>
       <ol class="placar" id="placar-final"></ol>
       <!-- A sala continua aberta depois do pódio: dá para jogar de novo
-           com quem ficou (e com quem chegar na sala de espera). -->
+           com quem ficou (e com quem chegar na sala de espera) — com
+           o mesmo quiz ou outro, sem trocar o código. -->
       <div style="display:flex;gap:12px;flex-wrap:wrap;margin-top:24px">
         <button type="button" id="botao-nova-partida">Nova partida nesta sala</button>
+        <button type="button" class="discreto" data-configurar="quiz">Trocar de quiz</button>
         <button class="discreto" onclick="location.reload()">
           Voltar ao início
         </button>
       </div>
+      <p class="proximo-quiz" id="proximo-quiz"></p>
     </section>
   </div>
-
-<!-- Gerador de QR code (qrcode-generator, MIT), copiado para o
-     projeto: o telão não pode depender de um site de fora no ar. -->
-<script src="vendor/qrcode.js"></script>
 
 <script type="module">
 // ============================================================
@@ -424,7 +530,6 @@ let pendencia = null;
 
 let codigoSala = null;
 let jogadoresNaSala = 0;
-let quizDaSala = null;
 let cronometro = null;
 
 async function pedir(metodo, caminho, corpo) {
@@ -500,6 +605,8 @@ function desenharConta() {
     const entrar = document.createElement("button");
     entrar.type = "button";
     entrar.className = "botao-conta";
+    // No celular o texto some e fica só o ícone: o nome vai aqui.
+    entrar.setAttribute("aria-label", "Entrar");
     entrar.innerHTML = `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7z"/></svg><span>Entrar</span>`;
     entrar.addEventListener("click", () => pedirConta(""));
     area.append(entrar);
@@ -672,7 +779,6 @@ function linhaDoAutor(quiz, classeExtra = "") {
 // Mora em cartao-pessoa.js: a partida usa o mesmo, para quem está jogando.
 
 // ============================================================
-// Abrir sala e duplicar// ============================================================
 // Abrir sala e duplicar
 // ============================================================
 
@@ -782,6 +888,8 @@ function atenderPedidoDeApresentar() {
   if (parametrosDaUrl.get("quantidade")) configuracao.quantidade = Number(parametrosDaUrl.get("quantidade"));
   if (parametrosDaUrl.get("segundos")) configuracao.segundos = Number(parametrosDaUrl.get("segundos"));
   if (parametrosDaUrl.get("limite")) configuracao.limite = Number(parametrosDaUrl.get("limite"));
+  // "Só apresentar", marcado na página do quiz. Sem ele, quem abre joga.
+  if (parametrosDaUrl.get("so_apresentar") === "1") configuracao.apresentador_joga = false;
 
   // Quem pode entrar, escolhido na página do quiz. Vem pelo
   // sessionStorage (a senha não passa pelo endereço) e é lido uma vez.
@@ -966,7 +1074,9 @@ $("formulario-codigo").addEventListener("submit", async (evento) => {
     }
     const { sala } = await resposta.json();
     if (sala.voce_apresenta) {
-      throw new Error("Você é quem apresenta esta sala. Para jogar, entre com outra conta ou sem conta.");
+      throw new Error(sala.apresentador_joga
+        ? "Você é quem apresenta esta sala, e já joga por ela: responda na tela de apresentar."
+        : "Você é quem apresenta esta sala. Para jogar, ligue “Eu também jogo” em Configurar sala, ou entre com outra conta.");
     }
 
     // Privada: sem a senha, não entra — nem com o código certo.
@@ -1890,20 +2000,9 @@ async function abrirSala(quizId, botao, configuracao = {}) {
   try {
     const { sala } = await pedir("POST", "/api/salas", { quiz_id: quizId, ...configuracao });
 
-    quizDaSala = quizId;
-
     codigoSala = sala.codigo;
     $("codigo").textContent = sala.codigo;
-    desenharAcesso(sala);
-    // Com limite escolhido, o telão mostra "3 de 10": dá para ver quando enche.
-    $("limite-telao").textContent = sala.limite && sala.limite < 200 ? ` de ${sala.limite}` : "";
-
-    // location.host e não endereço fixo: se você abrir esta
-    // página pelo IP da rede, é esse endereço que precisa
-    // aparecer no telão — senão o celular tenta "localhost" e
-    // chega no próprio aparelho.
-    $("endereco").textContent = location.host;
-    desenharQr(sala.codigo);
+    aplicarSala(sala);
 
     mostrar("espera");
     abrirConexao();
@@ -1931,15 +2030,394 @@ function desenharAcesso(sala) {
   selo.className = `selo-acesso ${sala.publica ? "publica" : "privada"}`;
   selo.textContent = sala.publica
     ? "🔓 Pública · aparece no lobby"
-    : "🔒 Privada · entra quem tiver a senha (pelo lobby, código ou QR)";
+    : "🔒 Privada · entra quem tiver a senha (pelo lobby ou pelo código)";
   $("acesso-sala").replaceChildren(selo);
+}
+
+// ============================================================
+// Quem apresenta manda na sala
+//
+// Configurar (o quiz, quantas perguntas, quem entra, quantos cabem)
+// é HTTP — PATCH /api/salas/:codigo —, porque acontece uma vez e tem
+// resposta: o erro aparece na própria janela. Banir é WebSocket, como
+// os outros comandos da partida, e vale na hora.
+// ============================================================
+
+// O mesmo máximo do servidor (MAX_JOGADORES, em tempo-real/salas.js).
+const MAX_JOGADORES = 200;
+
+// A sala como o servidor a descreveu por último (o resumo de
+// servidor-ws.js), quem está nela e quem foi banido.
+let salaAtual = null;
+let jogadoresAtuais = [];
+let banidos = [];
+// Quem apresenta também joga (o padrão): o id com que joga, e o
+// resultado dele na pergunta que acabou de fechar.
+let meuJogadorId = null;
+let meuResultado = null;
+
+/** Pinta no telão o que a sala é agora. */
+function aplicarSala(sala) {
+  salaAtual = { ...salaAtual, ...sala };
+
+  $("titulo-quiz-sala").textContent = salaAtual.titulo;
+  $("detalhe-quiz-sala").textContent = descreverPartida(salaAtual);
+  desenharAcesso(salaAtual);
+  // Com limite escolhido, o telão mostra "3 de 10": dá para ver quando enche.
+  $("limite-telao").textContent = salaAtual.limite && salaAtual.limite < MAX_JOGADORES ? ` de ${salaAtual.limite}` : "";
+  // No pódio: "Nova partida" joga isto — o mesmo quiz ou o que acabou de entrar.
+  $("proximo-quiz").textContent = `Na próxima partida: ${salaAtual.titulo} (${descreverPartida(salaAtual)})`;
+}
+
+function descreverPartida(sala) {
+  const perguntas = sala.perguntas ? `${sala.perguntas} perguntas` : "todas as perguntas";
+  const tempo = sala.segundos ? `${sala.segundos} s cada` : "cada uma com o seu tempo";
+  return `${perguntas} · ${tempo}`;
+}
+
+/** Com a partida andando, o quiz não muda (o resto, sim). */
+const partidaAndando = () =>
+  !$("tela-pergunta").classList.contains("escondido") || !$("tela-resultado").classList.contains("escondido");
+
+// ----- Banir -----
+
+async function pedirBanimento(jogador) {
+  const sim = await confirmar({
+    titulo: `Banir ${jogador.apelido}?`,
+    texto: "A pessoa sai da sala agora, perde os pontos desta partida e não entra de novo nesta sala. " +
+      "Dá para desfazer em Configurar sala.",
+    sim: "Banir"
+  });
+  if (sim) conexao.enviar({ tipo: "banir", jogadorId: jogador.id });
+}
+
+/** O botão ✕ de cada ficha da sala de espera. */
+function botaoBanir(jogador) {
+  const botao = document.createElement("button");
+  botao.type = "button";
+  botao.className = "banir-jogador";
+  botao.textContent = "✕";
+  botao.title = `Banir ${jogador.apelido}`;
+  botao.setAttribute("aria-label", `Banir ${jogador.apelido}`);
+  botao.addEventListener("click", () => pedirBanimento(jogador));
+  return botao;
+}
+
+// ----- A janela de configurar -----
+
+const janelaSala = $("janela-sala");
+
+// O quiz que está no painel: o da sala, ou o que acabou de ser
+// escolhido e ainda não foi salvo.
+let quizEscolhido = null;
+// Os seus quizzes (rascunhos inclusive), pedidos na primeira troca.
+let meusQuizzes = null;
+
+const radioAcesso = (valor) => document.querySelector(`input[name="config-acesso"][value="${valor}"]`);
+
+function abrirConfiguracao({ trocarQuiz = false } = {}) {
+  if (!salaAtual) return;
+
+  const andando = partidaAndando();
+  quizEscolhido = {
+    id: salaAtual.quizId,
+    titulo: salaAtual.titulo,
+    perguntas: salaAtual.disponiveis,
+    publicado: salaAtual.noCatalogo
+  };
+
+  $("config-titulo").textContent = salaAtual.titulo;
+  $("config-quantidade").max = salaAtual.disponiveis ?? "";
+  $("config-quantidade").value = salaAtual.perguntas ?? "";
+  $("config-segundos").value = salaAtual.segundos ?? "";
+  $("config-joga").checked = salaAtual.apresentadorJoga;
+  $("escolher-quiz").classList.add("escondido");
+
+  // Com a partida andando, o painel é só a lista: dá para banir, e mais nada.
+  $("config-ajustes").classList.toggle("escondido", andando);
+  $("titulo-janela-sala").textContent = andando ? "Quem está na sala" : "Configurar sala";
+  $("subtitulo-janela-sala").textContent = andando
+    ? "Com a partida andando, dá só para banir. O quiz, o acesso e o limite mudam entre uma partida e outra."
+    : "O código continua o mesmo: quem está na sala fica nela.";
+
+  radioAcesso(salaAtual.publica ? "publica" : "privada").checked = true;
+  $("config-senha").value = "";
+  $("config-limite").value = salaAtual.limite < MAX_JOGADORES ? salaAtual.limite : "";
+  atualizarAcessoConfig();
+
+  $("erro-sala").classList.add("escondido");
+  $("botao-salvar-sala").disabled = false;
+  desenharGerenciar();
+
+  janelaSala.showModal();
+  if (trocarQuiz && !andando) mostrarEscolhaDeQuiz();
+}
+
+for (const botao of document.querySelectorAll("[data-configurar]")) {
+  botao.addEventListener("click", () => abrirConfiguracao({ trocarQuiz: botao.dataset.configurar === "quiz" }));
+}
+$("fechar-sala").addEventListener("click", () => janelaSala.close());
+janelaSala.addEventListener("click", (evento) => {
+  if (evento.target === janelaSala) janelaSala.close();
+});
+
+/** Pública ou privada, e a senha. Quiz fora do catálogo só em privada. */
+function atualizarAcessoConfig() {
+  const foraDoCatalogo = Boolean(quizEscolhido && !quizEscolhido.publicado);
+  radioAcesso("publica").disabled = foraDoCatalogo;
+  $("config-opcao-publica").classList.toggle("desligada", foraDoCatalogo);
+  if (foraDoCatalogo) radioAcesso("privada").checked = true;
+
+  const privada = radioAcesso("privada").checked;
+  $("config-campo-senha").classList.toggle("escondido", !privada);
+  // Já é privada: a senha de agora continua, a não ser que venha outra.
+  const temSenha = salaAtual.temSenha && !salaAtual.publica;
+  $("rotulo-config-senha").textContent = privada && temSenha
+    ? "Nova senha (em branco, continua a de agora)"
+    : "Senha da sala";
+
+  $("config-dica-acesso").textContent = foraDoCatalogo
+    ? "Este quiz não está no catálogo, então a sala é privada, com senha. No lobby ele aparece sem o título."
+    : "";
+  $("config-dica-acesso").classList.toggle("escondido", !foraDoCatalogo);
+}
+
+for (const opcao of document.querySelectorAll('input[name="config-acesso"]')) {
+  opcao.addEventListener("change", atualizarAcessoConfig);
+}
+
+// ----- Trocar de quiz -----
+
+async function mostrarEscolhaDeQuiz() {
+  $("escolher-quiz").classList.remove("escondido");
+  $("busca-quiz-sala").value = "";
+  $("busca-quiz-sala").focus();
+
+  if (meusQuizzes === null) {
+    try {
+      ({ quizzes: meusQuizzes } = await pedir("GET", "/api/quizzes?meus=1"));
+    } catch {
+      meusQuizzes = [];
+    }
+  }
+  desenharEscolhaDeQuiz();
+}
+
+$("botao-trocar-quiz").addEventListener("click", () => {
+  if ($("escolher-quiz").classList.contains("escondido")) mostrarEscolhaDeQuiz();
+  else $("escolher-quiz").classList.add("escondido");
+});
+$("busca-quiz-sala").addEventListener("input", desenharEscolhaDeQuiz);
+
+/** O catálogo (já carregado nesta página) e os seus, sem repetir. */
+function quizzesParaASala() {
+  const porId = new Map();
+  for (const quiz of [...(meusQuizzes ?? []), ...todosOsQuizzes]) {
+    if (!porId.has(quiz.id) && jogavel(quiz)) porId.set(quiz.id, quiz);
+  }
+  return [...porId.values()];
+}
+
+function desenharEscolhaDeQuiz() {
+  const termos = semAcento($("busca-quiz-sala").value).split(" ").filter(Boolean);
+  const achados = quizzesParaASala().filter((quiz) => {
+    const onde = semAcento(
+      [quiz.titulo, quiz.tema, CATEGORIAS[quiz.categoria], ...(quiz.etiquetas ?? [])].filter(Boolean).join(" ")
+    );
+    return termos.every((termo) => onde.includes(termo));
+  });
+
+  const lista = $("lista-quiz-sala");
+  lista.replaceChildren();
+
+  for (const quiz of achados.slice(0, 40)) {
+    const botao = document.createElement("button");
+    botao.type = "button";
+    botao.className = "opcao-quiz-sala";
+    botao.classList.toggle("escolhido", quiz.id === quizEscolhido?.id);
+
+    const titulo = document.createElement("strong");
+    titulo.textContent = quiz.titulo; // texto de quem escreveu o quiz: nunca innerHTML
+    const detalhe = document.createElement("span");
+    detalhe.textContent = [
+      CATEGORIAS[quiz.categoria] ?? "Geral",
+      `${quiz.perguntas} perguntas`,
+      quiz.situacao !== "publicado" ? "fora do catálogo" : quiz.meu ? "seu" : null
+    ].filter(Boolean).join(" · ");
+
+    botao.append(titulo, detalhe);
+    botao.addEventListener("click", () => escolherQuiz(quiz));
+
+    const item = document.createElement("li");
+    item.append(botao);
+    lista.append(item);
+  }
+
+  if (achados.length === 0) {
+    const item = document.createElement("li");
+    item.className = "vazio";
+    item.textContent = "Nenhum quiz com esse nome.";
+    lista.append(item);
+  }
+}
+
+function escolherQuiz(quiz) {
+  quizEscolhido = {
+    id: quiz.id,
+    titulo: quiz.titulo,
+    perguntas: quiz.perguntas,
+    publicado: quiz.situacao === "publicado"
+  };
+
+  // Quiz novo, partida do jeito padrão: todas, cada uma com o seu tempo.
+  $("config-titulo").textContent = quiz.titulo;
+  $("config-quantidade").max = quiz.perguntas;
+  $("config-quantidade").value = quiz.perguntas;
+  $("config-segundos").value = "";
+  $("escolher-quiz").classList.add("escondido");
+  atualizarAcessoConfig();
+  $("botao-trocar-quiz").focus();
+}
+
+// ----- Salvar -----
+
+/** Só o que mudou vai no pedido: o servidor muda só o que vier. */
+function lerMudancas() {
+  const corpo = {};
+
+  {
+    const textoQuantidade = $("config-quantidade").value.trim();
+    // Todas as perguntas do quiz = sem quantidade escolhida.
+    const quantidade = textoQuantidade === "" || Number(textoQuantidade) === quizEscolhido.perguntas
+      ? null
+      : Number(textoQuantidade);
+    const textoSegundos = $("config-segundos").value.trim();
+    const segundos = textoSegundos === "" ? null : Number(textoSegundos);
+
+    if ($("config-joga").checked !== salaAtual.apresentadorJoga) corpo.apresentador_joga = $("config-joga").checked;
+
+    const trocou = quizEscolhido.id !== salaAtual.quizId;
+    if (trocou) corpo.quiz_id = quizEscolhido.id;
+    if (trocou || quantidade !== (salaAtual.quantidade ?? null)) corpo.quantidade = quantidade;
+    if (trocou || segundos !== (salaAtual.segundos ?? null)) corpo.segundos = segundos;
+  }
+
+  const publica = radioAcesso("publica").checked;
+  const senha = $("config-senha").value.trim();
+  if (publica !== salaAtual.publica || (!publica && senha)) {
+    corpo.publica = publica;
+    if (!publica && senha) corpo.senha = senha;
+  }
+
+  const textoLimite = $("config-limite").value.trim();
+  const limite = textoLimite === "" ? MAX_JOGADORES : Number(textoLimite);
+  if (limite !== salaAtual.limite) corpo.limite = textoLimite === "" ? null : limite;
+
+  return corpo;
+}
+
+$("formulario-sala").addEventListener("submit", async (evento) => {
+  evento.preventDefault();
+
+  const corpo = lerMudancas();
+  if (Object.keys(corpo).length === 0) return janelaSala.close();
+
+  $("erro-sala").classList.add("escondido");
+  $("botao-salvar-sala").disabled = true;
+
+  try {
+    const { sala } = await pedir("PATCH", `/api/salas/${codigoSala}`, corpo);
+    aplicarSala(sala);
+    janelaSala.close();
+  } catch (erro) {
+    $("erro-sala").textContent = erro.message;
+    $("erro-sala").classList.remove("escondido");
+  } finally {
+    $("botao-salvar-sala").disabled = false;
+  }
+});
+
+// ----- Quem está na sala, e quem foi banido -----
+
+function desenharGerenciar() {
+  const lista = $("config-jogadores");
+  lista.replaceChildren();
+
+  for (const jogador of jogadoresAtuais) {
+    const item = document.createElement("li");
+    item.classList.toggle("offline", !jogador.online);
+
+    const nome = document.createElement("span");
+    nome.className = "nome-gerenciar";
+    nome.textContent = jogador.apelido;
+
+    item.append(montarAvatar(jogador.apelido, "avatar avatar-ficha", jogador.foto ?? null, jogador.cor ?? null), nome);
+
+    if (jogador.id === meuJogadorId) {
+      nome.textContent = `${jogador.apelido} (você)`;
+    } else {
+      const botao = document.createElement("button");
+      botao.type = "button";
+      botao.className = "discreto";
+      botao.textContent = "Banir";
+      botao.setAttribute("aria-label", `Banir ${jogador.apelido}`);
+      botao.addEventListener("click", () => pedirBanimento(jogador));
+      item.append(botao);
+    }
+    lista.append(item);
+  }
+
+  $("config-total").textContent = `(${jogadoresAtuais.length})`;
+  $("config-ninguem").classList.toggle("escondido", jogadoresAtuais.length > 0);
+
+  const listaBanidos = $("config-banidos");
+  listaBanidos.replaceChildren();
+
+  for (const banido of banidos) {
+    const item = document.createElement("li");
+
+    const nome = document.createElement("span");
+    nome.className = "nome-gerenciar";
+    nome.textContent = banido.apelido;
+
+    const botao = document.createElement("button");
+    botao.type = "button";
+    botao.className = "discreto";
+    botao.textContent = "Desfazer";
+    botao.setAttribute("aria-label", `Desfazer o banimento de ${banido.apelido}`);
+    botao.addEventListener("click", () => conexao.enviar({ tipo: "desbanir", jogadorId: banido.id }));
+
+    item.append(nome, botao);
+    listaBanidos.append(item);
+  }
+
+  $("bloco-banidos").classList.toggle("escondido", banidos.length === 0);
 }
 
 // ----- As mensagens do servidor -----
 function tratar(mensagem) {
+  // Assumiu a sala (ou reassumiu, depois de uma queda): o que ela é
+  // agora, quem está nela e quem foi banido.
+  if (mensagem.tipo === "bem-vindo") {
+    meuJogadorId = mensagem.voce?.id ?? null;
+    aplicarSala(mensagem.sala);
+    banidos = mensagem.banidos ?? [];
+    return tratar({ tipo: "jogadores", jogadores: mensagem.jogadores ?? [] });
+  }
+
+  // Mudou pelo painel (nesta aba ou em outra).
+  if (mensagem.tipo === "sala-atualizada") return aplicarSala(mensagem.sala);
+
+  if (mensagem.tipo === "banidos") {
+    banidos = mensagem.banidos;
+    if (janelaSala.open) desenharGerenciar();
+    return;
+  }
+
   if (mensagem.tipo === "jogadores") {
     const lista = $("lista");
     lista.innerHTML = "";
+    jogadoresAtuais = mensagem.jogadores;
 
     for (const jogador of mensagem.jogadores) {
       const item = document.createElement("li");
@@ -1948,8 +2426,17 @@ function tratar(mensagem) {
       const nome = document.createElement("span");
       nome.textContent = jogador.apelido; // apelido é texto de desconhecido
       item.append(montarAvatar(jogador.apelido, "avatar avatar-ficha", jogador.foto ?? null, jogador.cor ?? null), nome);
+      // A própria ficha, de quem apresenta e joga: sem ✕.
+      if (jogador.id === meuJogadorId) {
+        item.classList.add("eu");
+        nome.textContent = `${jogador.apelido} (você)`;
+      } else {
+        item.append(botaoBanir(jogador));
+      }
       lista.append(item);
     }
+
+    if (janelaSala.open) desenharGerenciar();
 
     $("total").textContent = mensagem.jogadores.length;
     jogadoresNaSala = mensagem.jogadores.length;
@@ -1967,6 +2454,20 @@ function tratar(mensagem) {
   if (mensagem.tipo === "respondeu") {
     $("responderam").textContent = mensagem.quantos;
     $("total-jogadores").textContent = mensagem.total;
+    // Todo mundo respondeu: a pergunta fecha depois de uma folga
+    // curta (para quem quiser trocar). O contador pula para ela.
+    const restante = Number($("cronometro").textContent);
+    if (mensagem.fechaEm && cronometro && restante > mensagem.fechaEm) {
+      iniciarCronometro(mensagem.fechaEm);
+    }
+    return;
+  }
+  // Quem apresenta e joga: a resposta dele chegou (vale a última).
+  if (mensagem.tipo === "resposta-recebida") return marcarMinhaResposta(mensagem.alternativaId);
+  if (mensagem.tipo === "sua-resposta") {
+    meuResultado = mensagem;
+    // Ordem de chegada não é promessa: se o resultado já está na tela, repinta.
+    if (!$("tela-resultado").classList.contains("escondido")) pintarMeuVeredito();
     return;
   }
   if (mensagem.tipo === "resultado") return mostrarResultado(mensagem);
@@ -1986,6 +2487,10 @@ function tratar(mensagem) {
   // com a partida já terminada. Não há o que avisar.
   if (mensagem.tipo === "erro" && ["nao-comecou", "ja-terminou"].includes(mensagem.codigo)) return;
 
+  // Recusas de resposta de quem apresenta e joga (o tempo acabou no
+  // meio do clique, chegou no meio da pergunta): não merecem um alerta.
+  if (mensagem.tipo === "erro" && ["tempo-esgotado", "nao-ha-pergunta-aberta", "espectador"].includes(mensagem.codigo)) return;
+
   if (mensagem.tipo === "erro") alert(mensagem.mensagem);
 }
 
@@ -2001,6 +2506,14 @@ function mostrarPergunta(mensagem) {
   const lista = $("alternativas");
   lista.innerHTML = "";
 
+  // Quem apresenta e joga responde clicando aqui mesmo — a não ser que
+  // tenha chegado no meio desta pergunta (aí assiste, como qualquer um).
+  meuResultado = null;
+  const jogo = Boolean(salaAtual?.apresentadorJoga) && !mensagem.espectador;
+  lista.classList.toggle("escolhiveis", jogo);
+  $("dica-jogar").textContent = "Você também joga: clique na sua resposta.";
+  $("dica-jogar").classList.toggle("escondido", !jogo);
+
   for (const [posicao, alternativa] of mensagem.alternativas.entries()) {
     const item = document.createElement("li");
     item.dataset.id = alternativa.id;
@@ -2013,10 +2526,51 @@ function mostrarPergunta(mensagem) {
     texto.textContent = alternativa.texto;
 
     item.append(letra, texto);
+
+    if (jogo) {
+      item.tabIndex = 0;
+      item.setAttribute("role", "button");
+      const responder = () => {
+        if (item.classList.contains("escolhida")) return;
+        marcarMinhaResposta(alternativa.id);
+        conexao.enviar({ tipo: "responder", alternativaId: alternativa.id });
+      };
+      item.addEventListener("click", responder);
+      item.addEventListener("keydown", (evento) => {
+        if (evento.key !== "Enter" && evento.key !== " ") return;
+        evento.preventDefault();
+        responder();
+      });
+      // Voltou à pergunta (recarregou, a rede piscou): a escolha continua marcada.
+      if (mensagem.suaResposta === alternativa.id) item.classList.add("escolhida");
+    }
+
     lista.append(item);
   }
 
   iniciarCronometro(mensagem.segundos);
+}
+
+/** Marca a escolha de quem apresenta e joga; dá para trocar até o tempo acabar. */
+function marcarMinhaResposta(alternativaId) {
+  for (const item of $("alternativas").children) {
+    item.classList.toggle("escolhida", item.dataset.id === String(alternativaId));
+  }
+  $("dica-jogar").textContent = "Resposta enviada. Dá para trocar até o tempo acabar.";
+}
+
+/** O veredito de quem apresenta e joga, no telão: o mesmo do celular, sem pontos. */
+function pintarMeuVeredito(assistiu = false) {
+  const el = $("meu-veredito");
+  el.className = "meu-veredito";
+  if (!salaAtual?.apresentadorJoga) return el.classList.add("escondido");
+
+  if (meuResultado) {
+    el.textContent = meuResultado.acertou ? "Você acertou!" : "Você errou";
+    el.classList.add(meuResultado.acertou ? "acertou" : "errou");
+  } else {
+    el.textContent = assistiu ? "Esta você assistiu: a próxima é sua." : "Você não respondeu";
+  }
 }
 
 // O cronômetro da tela é DESENHO. Quem decide se a resposta
@@ -2049,8 +2603,8 @@ function mostrarResultado(mensagem) {
   mostrar("resultado");
 
   $("titulo-resultado").textContent = `Resultado da pergunta ${mensagem.indice + 1}`;
+  pintarMeuVeredito(Boolean(mensagem.assistiu));
   $("botao-proxima").textContent = mensagem.ultima ? "Ver placar final" : "Próxima pergunta";
-  $("encerrar-no-resultado").classList.toggle("escondido", mensagem.ultima);
 
   const lista = $("distribuicao");
   lista.innerHTML = "";
@@ -2104,52 +2658,10 @@ function mostrarFim(mensagem) {
   desenharPlacar($("placar-final"), mensagem.placar);
 }
 
-/**
- * O QR da sala: o endereço de jogar.html já com o código. Quem
- * aponta a câmera cai na tela de entrada só faltando o apelido.
- *
- * Usa location.origin pelo mesmo motivo do endereço escrito no
- * telão: se a página foi aberta pelo IP da rede, é esse IP que o
- * celular precisa receber.
- */
-function desenharQr(codigo) {
-  const caixa = $("qr-sala");
-  caixa.replaceChildren();
-
-  try {
-    const qr = qrcode(0, "M"); // 0 = o menor tamanho que couber
-    qr.addData(`${location.origin}/jogar.html?codigo=${codigo}`);
-    qr.make();
-    // O SVG é gerado pela biblioteca a partir de um endereço nosso.
-    caixa.innerHTML = qr.createSvgTag({ cellSize: 6, margin: 2, scalable: true });
-  } catch {
-    // Sem QR, o código escrito continua lá: é só um atalho a menos.
-    caixa.classList.add("escondido");
-  }
-}
-
 // ----- Botões -----
 $("botao-comecar").addEventListener("click", () => conexao.enviar({ tipo: "comecar" }));
 $("botao-proxima").addEventListener("click", () => conexao.enviar({ tipo: "proxima" }));
-$("botao-encerrar").addEventListener("click", () => conexao.enviar({ tipo: "proxima" }));
 $("botao-nova-partida").addEventListener("click", () => conexao.enviar({ tipo: "nova-partida" }));
-
-// Terminar antes da última pergunta: a aula acabou, metade da sala
-// foi embora. Pede confirmação porque não tem volta — e diz o que
-// acontece com a pergunta que está no ar, que é a dúvida de quem clica.
-for (const botao of document.querySelectorAll(".botao-encerrar-partida")) {
-  botao.addEventListener("click", async () => {
-    const noMeioDaPergunta = !$("tela-pergunta").classList.contains("escondido");
-    const ok = await confirmar({
-      titulo: "Encerrar a partida agora?",
-      texto: "Ela termina com o placar de agora e vai direto para o pódio." +
-        (noMeioDaPergunta ? " A pergunta que está no ar não conta para ninguém." : ""),
-      sim: "Encerrar partida",
-      nao: "Continuar jogando"
-    });
-    if (ok) conexao.enviar({ tipo: "encerrar-partida" });
-  });
-}
 </script>
 </body>
 </html>

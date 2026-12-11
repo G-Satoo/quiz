@@ -34,14 +34,22 @@
 //   { tipo: "entrar", codigo, apelido, jogadorId? }   o jogador entra
 //   { tipo: "comecar" }                       o dono inicia a partida
 //   { tipo: "responder", alternativaId }      o jogador responde
-//   { tipo: "proxima" }                       o dono avança
+//   { tipo: "proxima" }                       o dono avança, depois do
+//                                             resultado (a pergunta no
+//                                             ar fecha sozinha)
+//   { tipo: "banir", jogadorId }              o dono tira alguém da sala
+//   { tipo: "desbanir", jogadorId }           o dono desfaz o banimento
 //
 // Do servidor:
 //
 //   { tipo: "bem-vindo", papel, sala, voce }  entrou com sucesso
 //   { tipo: "jogadores", jogadores: [...] }   a lista mudou
+//   { tipo: "sala-atualizada", sala }         o dono mudou a sala (quiz,
+//                                             acesso, limite)
+//   { tipo: "banidos", banidos: [...] }       só para o dono
 //   { tipo: "pergunta", enunciado, ... }      uma pergunta abriu
-//   { tipo: "respondeu", quantos }            alguém respondeu (só o dono)
+//   { tipo: "respondeu", quantos, total,      alguém respondeu; com
+//     fechaEm? }                              todos, fecha em fechaEm s
 //   { tipo: "resultado", distribuicao, ... }  a pergunta fechou
 //   { tipo: "fim", placar }                   acabou a partida
 //   { tipo: "sala-encerrada" }                o apresentador desistiu
@@ -128,8 +136,58 @@ function entregarLocal(codigo, mensagem, alvo) {
   for (const socket of conexoes) {
     // Mensagem endereçada: só quem tem aquele socket entrega.
     if (alvo && socket.jogadorId !== alvo) continue;
+
+    // Banido: a conexão é fechada aqui, na instância que a tem — quem
+    // baniu pode estar falando com outra. 1008, como toda recusa: a
+    // tela não tenta reconectar e mostra o motivo.
+    if (mensagem.tipo === "banido") {
+      recusar(socket, "banido", MENSAGEM_BANIDO);
+      continue;
+    }
+
     enviar(socket, mensagem);
   }
+}
+
+const MENSAGEM_BANIDO = "Quem apresenta tirou você desta sala.";
+
+function mensagemApresentadorNaSala(sala) {
+  return sala.apresentadorJoga
+    ? "Você é quem apresenta esta sala, e já joga por ela: responda na tela de apresentar."
+    : "Você é quem apresenta esta sala. Para jogar, ligue “Eu também jogo” em Configurar sala, ou entre com outra conta.";
+}
+
+/**
+ * O que as telas sabem da sala: o telão monta o painel de configurar
+ * com isto, e o celular mostra o título. A senha nunca vai, só se há
+ * uma.
+ */
+export function resumoDaSala(sala) {
+  return {
+    codigo: sala.codigo,
+    titulo: sala.titulo,
+    fase: sala.fase,
+    quizId: sala.quizId,
+    noCatalogo: sala.noCatalogo,
+    quantidade: sala.quantidade,
+    segundos: sala.segundos,
+    disponiveis: sala.disponiveis,
+    // Quantas vão de fato para a partida.
+    perguntas: sala.quantidade ?? sala.disponiveis,
+    publica: sala.publica,
+    temSenha: Boolean(sala.senhaHash),
+    limite: sala.limite,
+    apresentadorJoga: sala.apresentadorJoga
+  };
+}
+
+/**
+ * Avisa a sala que quem apresenta mudou alguma coisa nela. Chamada
+ * pela rota que muda a sala (PATCH /api/salas/:codigo).
+ */
+export async function anunciarMudancaNaSala(codigo) {
+  const sala = await salas.ler(codigo);
+  if (sala) transmitir(codigo, { tipo: "sala-atualizada", sala: resumoDaSala(sala) });
 }
 
 async function transmitirJogadores(codigo) {
@@ -297,6 +355,13 @@ export function pendurarWebSocket(servidorHttp) {
       }
 
       if (socket.papel === "apresentador") {
+        // Se ele também joga, cai como jogador: na espera sai da lista,
+        // com a partida andando fica (apagado), como qualquer um.
+        if (socket.jogadorId && (await salas.ler(socket.sala))?.apresentadorJoga) {
+          await salas.marcarOffline(socket.sala, socket.jogadorId);
+          await transmitirJogadores(socket.sala);
+        }
+
         // O apresentador cair NÃO encerra a sala na hora.
         //
         // Antes encerrava, e isso tornava o sistema frágil de um
@@ -410,10 +475,12 @@ async function tratar(socket, mensagem) {
       return responder(socket, mensagem);
     case "proxima":
       return proxima(socket);
-    case "encerrar-partida":
-      return encerrarPartida(socket);
     case "nova-partida":
       return novaPartida(socket);
+    case "banir":
+      return banir(socket, mensagem);
+    case "desbanir":
+      return desbanir(socket, mensagem);
     case "avaliar":
       return avaliar(socket, mensagem);
     default:
@@ -439,6 +506,9 @@ async function apresentar(socket, { codigo: bruto }) {
 
   socket.sala = codigo;
   socket.papel = "apresentador";
+  // O id com que ele joga, se jogar: é para ele que vão o "sua-resposta"
+  // e a confirmação de cada resposta, como para qualquer jogador.
+  socket.jogadorId = await salas.jogadorDoApresentador(codigo);
   registrar(codigo, socket);
 
   // Ele voltou (ou chegou pela primeira vez): cancela o
@@ -446,13 +516,66 @@ async function apresentar(socket, { codigo: bruto }) {
   cancelarEncerramento(codigo);
   await salas.marcarApresentadorPresente(codigo);
 
+  // O servidor reiniciou com uma pergunta no ar: o cronômetro dela
+  // morreu junto. Ninguém mais a fecha na mão, então é aqui que ele volta.
+  await retomarCronometro(codigo);
+
+  const novo = sala.apresentadorJoga ? await colocarApresentadorNaLista(sala, socket.jogadorId) : false;
+
   enviar(socket, {
     tipo: "bem-vindo",
     papel: "apresentador",
-    sala: { codigo, titulo: sala.titulo, fase: sala.fase },
+    sala: resumoDaSala(sala),
+    voce: { id: socket.jogadorId },
     jogadores: await jogadoresComRosto(codigo),
-    placar: await salas.lerPlacar(codigo)
+    placar: await salas.lerPlacar(codigo),
+    banidos: await salas.listarBanidos(codigo)
   });
+
+  if (!sala.apresentadorJoga) return;
+
+  await transmitirJogadores(codigo);
+
+  // Voltou com a partida andando: a pergunta no ar (com a escolha que
+  // já tinha feito) ou o resultado, como para qualquer jogador.
+  for (const mensagem of await partida.situacaoParaQuemVolta(codigo, socket.jogadorId, { novo })) {
+    enviar(socket, mensagem);
+  }
+}
+
+/**
+ * Põe quem apresenta na lista de quem joga, com o nome da conta (com
+ * número, se alguém na sala já usa esse nome). Quem já estava — caiu e
+ * voltou — fica com o nome que tinha. Devolve true se entrou agora.
+ */
+async function colocarApresentadorNaLista(sala, jogadorId) {
+  const jogadores = await salas.listarJogadores(sala.codigo);
+  const jaEstava = jogadores.find((j) => j.id === jogadorId);
+
+  const nome = jaEstava?.apelido ?? nomeLivre(
+    (await nomeDaConta(sala.apresentadorId)) ?? "Apresentador",
+    jogadores
+  );
+
+  await salas.colocarApresentador(sala.codigo, jogadorId, nome);
+  await salas.vincularConta(sala.codigo, jogadorId, sala.apresentadorId);
+  return !jaEstava;
+}
+
+/**
+ * Quem apresenta ligou ou desligou "eu também jogo" pelo painel (PATCH
+ * /api/salas/:codigo, só entre uma partida e outra): entra na lista ou
+ * sai dela. Chamada pela rota.
+ */
+export async function sincronizarApresentador(codigo) {
+  const sala = await salas.ler(codigo);
+  if (!sala) return;
+
+  const jogadorId = await salas.jogadorDoApresentador(codigo);
+  if (sala.apresentadorJoga) await colocarApresentadorNaLista(sala, jogadorId);
+  else await salas.sair(codigo, jogadorId);
+
+  await transmitirJogadores(codigo);
 }
 
 /**
@@ -482,22 +605,6 @@ function nomeLivre(base, jogadores) {
 }
 
 /**
- * Um jogador entra com código e apelido.
- *
- * Quem está LOGADO não escolhe apelido: entra com o nome da conta,
- * que é o mesmo do ranking e do perfil. O nome vem do banco, pela
- * conta do cookie — o apelido que o cliente mandar é ignorado.
- * Quem entra sem conta continua com o apelido digitado.
- *
- * E quem apresenta a sala não entra nela como jogador: está vendo
- * as respostas no telão.
- *
- * O `jogadorId` opcional é a retomada: quando a conexão cai e o
- * navegador reconecta sozinho, ele manda de volta o id que
- * recebeu antes. Sem isso, a reconexão seria recusada por
- * "apelido em uso" — pelo próprio jogador que acabou de cair.
- */
-/**
  * O IP de quem conectou. Atrás de proxy (CONFIAR_PROXY, como no
  * Express), vale o último endereço do X-Forwarded-For — o que o
  * proxy anotou; os anteriores, o cliente poderia inventar.
@@ -524,6 +631,22 @@ async function anotarErroDeSenha(ip) {
   await redis.multi().incr(chave).expire(chave, JANELA_ERROS_SENHA, "NX").exec();
 }
 
+/**
+ * Um jogador entra com código e apelido.
+ *
+ * Quem está LOGADO não escolhe apelido: entra com o nome da conta,
+ * que é o mesmo do ranking e do perfil. O nome vem do banco, pela
+ * conta do cookie — o apelido que o cliente mandar é ignorado.
+ * Quem entra sem conta continua com o apelido digitado.
+ *
+ * E quem apresenta a sala não entra nela como jogador: está vendo
+ * as respostas no telão.
+ *
+ * O `jogadorId` opcional é a retomada: quando a conexão cai e o
+ * navegador reconecta sozinho, ele manda de volta o id que
+ * recebeu antes. Sem isso, a reconexão seria recusada por
+ * "apelido em uso" — pelo próprio jogador que acabou de cair.
+ */
 async function entrar(socket, { codigo: bruto, apelido, jogadorId: anterior, senha }) {
   if (socket.sala) return recusar(socket, "ja-entrou", "Esta conexão já está numa sala");
 
@@ -533,12 +656,10 @@ async function entrar(socket, { codigo: bruto, apelido, jogadorId: anterior, sen
   const salaAntes = await salas.ler(codigo);
   if (!salaAntes) return recusar(socket, "sala-inexistente", "Sala não encontrada");
 
+  // Quem apresenta joga pela tela de apresentar (se escolheu jogar), e
+  // não por outra aba com a mesma conta: seriam dois lugares no placar.
   if (socket.usuarioId && socket.usuarioId === salaAntes.apresentadorId) {
-    return recusar(
-      socket,
-      "apresentador-na-sala",
-      "Você é quem apresenta esta sala. Para jogar, entre com outra conta ou sem conta."
-    );
+    return recusar(socket, "apresentador-na-sala", mensagemApresentadorNaSala(salaAntes));
   }
 
   const daConta = socket.usuarioId ? await nomeDaConta(socket.usuarioId) : null;
@@ -548,6 +669,17 @@ async function entrar(socket, { codigo: bruto, apelido, jogadorId: anterior, sen
   if (erroApelido) return recusar(socket, "apelido-invalido", erroApelido);
 
   let limpo = nome.trim();
+
+  // Banido por quem apresenta: não volta, nem pela retomada (o id da
+  // aba), nem pela conta, nem — sem conta — com o mesmo apelido. Antes
+  // da senha, para quem foi banido não gastar as tentativas dela.
+  const banido = await salas.estaBanido(codigo, {
+    jogadorId: typeof anterior === "string" ? anterior : null,
+    usuarioId: socket.usuarioId,
+    apelido: daConta ? null : limpo
+  });
+  if (banido) return recusar(socket, "banido", MENSAGEM_BANIDO);
+
   const jogadores = await salas.listarJogadores(codigo);
 
   // Reaproveita o id anterior só se ele for mesmo daquele apelido
@@ -573,8 +705,8 @@ async function entrar(socket, { codigo: bruto, apelido, jogadorId: anterior, sen
 
   const jogadorId = jaEstava ? jaEstava.id : idLivre ? anterior : randomUUID();
 
-  // Sala privada: quem chega precisa da senha — venha pelo lobby, pelo
-  // código ou pelo QR. O código só ajuda a achar a sala. Quem já está
+  // Sala privada: quem chega precisa da senha — venha pelo lobby ou
+  // pelo código. O código só ajuda a achar a sala. Quem já está
   // nela (caiu e voltou) não digita de novo.
   if (!salaAntes.publica && salaAntes.senhaHash && !jaEstava) {
     if ((await errosDeSenha(socket.ip)) >= MAX_ERROS_SENHA) {
@@ -633,7 +765,7 @@ async function entrar(socket, { codigo: bruto, apelido, jogadorId: anterior, sen
     papel: "jogador",
     // O quiz vai junto para a tela final oferecer "Denunciar este
     // quiz" — quem joga é quem mais vê o conteúdo de perto.
-    sala: { codigo, titulo: sala.titulo, fase: sala.fase, quizId: sala.quizId },
+    sala: resumoDaSala(sala),
     voce: { id: jogadorId, apelido: limpo, retomou: Boolean(jaEstava || idLivre), comConta: Boolean(daConta) }
   });
 
@@ -642,6 +774,10 @@ async function entrar(socket, { codigo: bruto, apelido, jogadorId: anterior, sen
   // garante que a tela de todos converge para o mesmo estado —
   // quem perdeu uma mensagem no meio se corrige sozinho.
   await transmitirJogadores(codigo);
+
+  // Mesma retomada de quando quem apresenta volta: depois de um restart,
+  // quem reconecta primeiro religa o cronômetro da pergunta no ar.
+  await retomarCronometro(codigo);
 
   // Partida andando: a pergunta no ar (com o tempo que sobra) ou o
   // resultado na tela. Quem volta continua de onde estava; quem chega
@@ -781,6 +917,11 @@ async function comecar(socket) {
   await abrirPerguntaDaSala(codigo, 0);
 }
 
+/** Religa o fechamento da pergunta no ar, se este processo o perdeu. */
+function retomarCronometro(codigo) {
+  return partida.retomarCronometro(codigo, () => encerrarPergunta(codigo).catch((erro) => console.error(erro)));
+}
+
 async function abrirPerguntaDaSala(codigo, indice) {
   const aberta = await partida.abrirPergunta(codigo, indice, {
     transmitir: (mensagem) => transmitir(codigo, mensagem),
@@ -792,8 +933,9 @@ async function abrirPerguntaDaSala(codigo, indice) {
 }
 
 /**
- * O fim da partida: a do jeito normal (passou da última pergunta) e
- * a encerrada antes pelo apresentador terminam do mesmo jeito.
+ * O fim da partida: passou da última pergunta. (Não há "encerrar antes":
+ * com os pontos medidos pelo tempo, quem apresenta — e às vezes joga —
+ * não pode cortar a partida no meio, nem quando estiver na frente.)
  */
 async function terminarPartida(codigo) {
   await salas.mudarFase(codigo, "encerrada");
@@ -844,35 +986,13 @@ async function novaPartida(socket) {
   await transmitirJogadores(socket.sala);
 }
 
-/**
- * O apresentador termina a partida antes da última pergunta — a
- * aula acabou, metade da sala foi embora. Vale o placar de agora:
- * a pergunta que estiver no ar é descartada (quem ainda não
- * respondeu não teve a chance), e o resto é o fim de sempre —
- * resultado gravado, pódio, estrelas de avaliação.
- */
-async function encerrarPartida(socket) {
-  if (!exigirApresentador(socket)) return;
-
-  const codigo = socket.sala;
-  const sala = await salas.ler(codigo);
-  if (!sala) return recusar(socket, "sala-inexistente", "Sala não encontrada");
-
-  // Erros de regra, como os do "comecar": não derrubam a conexão.
-  if (sala.fase === "aguardando") {
-    return enviar(socket, { tipo: "erro", codigo: "nao-comecou", mensagem: "A partida ainda não começou" });
-  }
-  if (sala.fase === "encerrada") {
-    return enviar(socket, { tipo: "erro", codigo: "ja-terminou", mensagem: "A partida já terminou" });
-  }
-
-  await partida.descartarPerguntaAberta(codigo);
-  await terminarPartida(codigo);
-}
-
 /** Um jogador responde. */
 async function responder(socket, { alternativaId }) {
-  if (socket.papel !== "jogador" || !socket.sala) {
+  // Quem apresenta responde pela mesma conexão, se escolheu jogar.
+  const apresentadorQueJoga = socket.papel === "apresentador" && socket.jogadorId &&
+    (await salas.ler(socket.sala))?.apresentadorJoga;
+
+  if ((socket.papel !== "jogador" && !apresentadorQueJoga) || !socket.sala) {
     return recusar(socket, "nao-autorizado", "Entre na sala primeiro");
   }
 
@@ -904,19 +1024,94 @@ async function responder(socket, { alternativaId }) {
   // Trocou de resposta: o número de quem respondeu não muda.
   if (resultado.trocou) return;
 
-  const quantos = await partida.contarRespostas(socket.sala);
+  await contarQuemRespondeu(socket.sala);
+}
+
+/**
+ * Conta quem já respondeu à pergunta no ar e avisa a sala. Roda a cada
+ * primeira resposta e quando alguém é banido no meio da pergunta (a
+ * conta muda dos dois lados: sai a pessoa e sai a resposta dela).
+ */
+async function contarQuemRespondeu(codigo) {
+  const quantos = await partida.contarRespostas(codigo);
   // Quem chegou no meio desta pergunta só assiste: não entra na conta.
-  const total = await partida.quantosRespondem(socket.sala);
+  const total = await partida.quantosRespondem(codigo);
 
-  // Só o apresentador usa o contador, mas a mensagem vai para a
-  // sala inteira: ela precisa atravessar as instâncias, e filtrar
-  // por papel exigiria um endereçamento que não vale a pena para
-  // uma informação que não é segredo. As telas dos jogadores
-  // simplesmente ignoram este tipo.
-  transmitir(socket.sala, { tipo: "respondeu", quantos, total });
+  // Todo mundo já respondeu: não faz sentido esperar o cronômetro
+  // inteiro. Mas a pergunta só fecha depois de uma folga curta — quem
+  // respondeu por último também tem o direito de trocar. Sala vazia
+  // (baniram todo mundo) não é "todos responderam": o tempo corre.
+  let fechaEmMs = null;
+  if (total > 0 && quantos >= total) {
+    fechaEmMs = await partida.fecharEmBreve(codigo, () =>
+      encerrarPergunta(codigo).catch((erro) => console.error(erro))
+    );
+  }
 
-  // Todo mundo já respondeu: não faz sentido esperar o cronômetro.
-  if (quantos >= total) await encerrarPergunta(socket.sala);
+  // O telão mostra o contador; os celulares mostram "3 de 5 já
+  // responderam". A mensagem vai para a sala inteira: ela precisa
+  // atravessar as instâncias, e não é segredo. `fechaEm` (segundos)
+  // só vem quando todo mundo respondeu: as telas encurtam o
+  // cronômetro para ele.
+  transmitir(codigo, {
+    tipo: "respondeu",
+    quantos,
+    total,
+    ...(fechaEmMs !== null && { fechaEm: Math.ceil(fechaEmMs / 1000) })
+  });
+}
+
+/**
+ * Quem apresenta tira alguém da sala — o apelido ofensivo no telão, a
+ * pessoa que não devia estar ali. Vale em qualquer fase: na espera, no
+ * meio da pergunta, no pódio. E não tem volta nesta sala (a não ser
+ * que quem apresenta desfaça, ver desbanir).
+ */
+async function banir(socket, { jogadorId }) {
+  if (!exigirApresentador(socket)) return;
+
+  const codigo = socket.sala;
+
+  // Quem apresenta e joga não se bane: para sair do jogo, é desligar
+  // "eu também jogo".
+  if (jogadorId === socket.jogadorId) {
+    return enviar(socket, { tipo: "erro", codigo: "banir-a-si", mensagem: "Você não pode banir a si mesmo" });
+  }
+
+  const jogador = (await salas.listarJogadores(codigo)).find((j) => j.id === jogadorId);
+
+  // Já saiu (ou o clique veio de uma lista velha): nada a fazer, e não
+  // derruba a conexão de quem apresenta.
+  if (!jogador) {
+    return enviar(socket, {
+      tipo: "erro",
+      codigo: "jogador-inexistente",
+      mensagem: "Essa pessoa já não está na sala"
+    });
+  }
+
+  const contas = await salas.lerContas(codigo);
+  await salas.banir(codigo, jogadorId, { apelido: jogador.apelido, usuarioId: contas[jogadorId] ?? null });
+
+  // Fecha a conexão dela, em qualquer instância que a tenha.
+  enviarParaJogador(codigo, jogadorId, { tipo: "banido" });
+
+  await transmitirJogadores(codigo);
+
+  // No meio da pergunta, a conta de quem respondeu mudou: talvez agora
+  // todo mundo que sobrou já tenha respondido.
+  const { fase } = await salas.lerPerguntaAberta(codigo);
+  if (fase === "pergunta") await contarQuemRespondeu(codigo);
+
+  enviar(socket, { tipo: "banidos", banidos: await salas.listarBanidos(codigo) });
+}
+
+/** Quem apresenta desfaz um banimento: a pessoa pode entrar de novo. */
+async function desbanir(socket, { jogadorId }) {
+  if (!exigirApresentador(socket)) return;
+
+  if (typeof jogadorId === "string") await salas.desbanir(socket.sala, jogadorId);
+  enviar(socket, { tipo: "banidos", banidos: await salas.listarBanidos(socket.sala) });
 }
 
 /** O apresentador avança para a próxima pergunta. */
@@ -926,9 +1121,9 @@ async function proxima(socket) {
   const codigo = socket.sala;
   const { fase, indice } = await salas.lerPerguntaAberta(codigo);
 
-  // Só há "próxima" com a partida andando. Encerrada antes da
-  // última pergunta, um "proxima" atrasado (o clique duplo, a tela
-  // de outra aba) reabriria uma pergunta depois do pódio.
+  // Só há "próxima" com a partida andando. Terminada, um "proxima"
+  // atrasado (o clique duplo, a tela de outra aba) reabriria uma
+  // pergunta depois do pódio.
   if (fase !== "pergunta" && fase !== "resultado") {
     return enviar(socket, {
       tipo: "erro",
@@ -937,12 +1132,17 @@ async function proxima(socket) {
     });
   }
 
-  // Avançar com a pergunta ainda aberta encerra ela antes —
-  // acontece quando o apresentador vê que todo mundo já respondeu
-  // e não quer esperar o tempo acabar.
+  // A pergunta no ar fecha sozinha: quando o tempo acaba ou quando
+  // todo mundo respondeu. Quem apresenta não a encerra antes — os
+  // pontos dependem do tempo de cada um, e cortar a pergunta tiraria
+  // tempo de quem ainda pensava (e, se ele joga, seria vantagem dele).
+  // Depois do resultado, avançar não muda o tempo de ninguém.
   if (fase === "pergunta") {
-    await encerrarPergunta(codigo);
-    return;
+    return enviar(socket, {
+      tipo: "erro",
+      codigo: "pergunta-no-ar",
+      mensagem: "A pergunta fecha sozinha: quando o tempo acaba ou todo mundo responde."
+    });
   }
 
   await abrirPerguntaDaSala(codigo, indice + 1);

@@ -16,12 +16,12 @@
 // que nenhum teste abria.
 //
 // Aqui um navegador de verdade faz o que duas pessoas fariam: uma
-// apresenta no telão, a outra entra pelo link do QR e responde.
+// apresenta no telão, a outra digita o código e responde.
 // ============================================================
 
 import "../ajuda/ambiente-teste.js"; // precisa vir primeiro — ver o arquivo
 
-import { after, before, describe, it } from "node:test";
+import { after, before, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 
 import { chromium } from "playwright";
@@ -37,9 +37,16 @@ let navegador;
 
 before(async () => {
   await prepararBanco();
-  await limpar();
   ({ servidor, cliente, base } = await subirServidor());
   navegador = await chromium.launch();
+});
+
+// Cada caso cria as próprias contas e quizzes. Limpar entre eles (o
+// Redis junto) também zera os limites por IP: todos os navegadores
+// daqui são o mesmo 127.0.0.1, e o sexto cadastro da hora seria
+// recusado.
+beforeEach(async () => {
+  await limpar();
 });
 
 after(async () => {
@@ -82,22 +89,25 @@ describe("uma partida pelas telas", () => {
     telao.on("pageerror", (erro) => erros.push(`telão: ${erro.message}`));
     celular.on("pageerror", (erro) => erros.push(`celular: ${erro.message}`));
 
-    // ----- A sala abre, com código e QR -----
+    // ----- A sala abre, com o código (sem QR: o atalho é o código e o lobby) -----
     // Pela página do quiz, que é por onde o catálogo leva: o botão
     // "Abrir sala" de lá apresenta com todas as perguntas.
     await telao.goto(`${base}/quiz.html?id=${dados.quiz.id}`);
     // O título chega pelo fetch, depois de a página abrir: espera ele.
     await telao.locator("#titulo", { hasText: "Quiz de teste" }).waitFor({ timeout: 5000 });
     assert.equal(await telao.locator("#titulo").textContent(), "Quiz de teste");
+    // Só apresentar: quem abre a sala joga por padrão, e aqui o telão
+    // só conduz (o teste de quem apresenta e joga é o último).
+    await telao.locator("#so-apresentar").check();
     await telao.locator("#botao-jogar").click();
     await telao.locator("#tela-espera").waitFor();
     const codigo = (await telao.locator("#codigo").textContent()).trim();
     assert.match(codigo, /^[A-Z0-9]{6}$/);
-    await telao.locator("#qr-sala svg").waitFor();
+    assert.equal(await telao.locator("#qr-sala").count(), 0, "o telão não mostra QR");
 
-    // ----- O jogador chega pelo link do QR: o código já vem preenchido -----
-    await celular.goto(`${base}/jogar.html?codigo=${codigo}`);
-    assert.equal(await celular.locator("#codigo").inputValue(), codigo);
+    // ----- O jogador digita o código que está no telão -----
+    await celular.goto(`${base}/jogar.html`);
+    await celular.locator("#codigo").fill(codigo);
     await celular.locator("#apelido").fill("Ana");
     await celular.locator("#botao").click();
     await celular.locator("#tela-espera").waitFor();
@@ -145,7 +155,7 @@ describe("uma partida pelas telas", () => {
     await contextoCelular.close();
   });
 
-  it("quem recarrega no meio da pergunta continua nela, e o telão encerra a partida antes do fim", async () => {
+  it("quem recarrega no meio da pergunta continua nela, e o telão não encerra nada no meio", async () => {
     // Conta e quiz próprios: o teste roda sozinho, sem depender do anterior.
     const dono = criarCliente(base);
     await dono.post("/api/usuarios", { nome: "Professora", email: "professora@exemplo.com", senha: "uma-senha-boa" });
@@ -165,6 +175,7 @@ describe("uma partida pelas telas", () => {
 
     await telao.goto(`${base}/quiz.html?id=${dados.quiz.id}`);
     await telao.locator("#titulo", { hasText: "Quiz curto" }).waitFor({ timeout: 5000 });
+    await telao.locator("#so-apresentar").check();
     await telao.locator("#botao-jogar").click();
     await telao.locator("#tela-espera").waitFor();
     const codigo = (await telao.locator("#codigo").textContent()).trim();
@@ -208,17 +219,33 @@ describe("uma partida pelas telas", () => {
     await telao.locator("#lista li", { hasText: "Dani" }).waitFor({ state: "attached" });
     assert.equal(await telao.locator("#total-jogadores").textContent(), "1");
 
-    // ----- O telão encerra a partida -----
-    // Os dois "Encerrar" dizem o que encerram.
-    await telao.getByRole("button", { name: "Encerrar pergunta" }).waitFor();
-    await telao.locator("#tela-pergunta").getByRole("button", { name: "Encerrar partida" }).click();
+    // ----- Com a partida andando, o telão não encerra nada -----
+    // Nem a pergunta, nem a partida: os pontos dependem do tempo de cada um.
+    assert.equal(await telao.getByRole("button", { name: /Encerrar/ }).count(), 0);
+    // O "⚙ Sala" mostra só quem está na sala, para banir.
+    await telao.locator("#tela-pergunta").getByRole("button", { name: "⚙ Sala" }).click();
+    const painel = telao.locator("#janela-sala");
+    await painel.locator("#titulo-janela-sala", { hasText: "Quem está na sala" }).waitFor();
+    assert.equal(await painel.locator("#config-ajustes").isVisible(), false);
+    await painel.locator("#config-jogadores li", { hasText: "Dani" }).waitFor();
+    await telao.keyboard.press("Escape");
+    await painel.waitFor({ state: "hidden" });
 
-    const confirmacao = telao.locator(".janela-confirmar");
-    await confirmacao.waitFor();
-    assert.match(await confirmacao.textContent(), /pergunta que está no ar não conta/);
-    await confirmacao.getByRole("button", { name: "Encerrar partida" }).click();
+    // ----- A partida vai até o fim -----
+    // Cada pergunta fecha quando todo mundo que pode responder responde
+    // (na 2, a Dani só assiste); o telão avança depois do resultado.
+    for (let n = 2; n <= 10; n++) {
+      await celular.locator("#posicao", { hasText: `Pergunta ${n} de` }).waitFor();
+      await celular.locator("#alternativas li", { hasText: /^[A-F]Certa$/ }).click();
+      if (n > 2) {
+        await atrasado.locator("#posicao", { hasText: `Pergunta ${n} de` }).waitFor();
+        await atrasado.locator("#alternativas li", { hasText: /^[A-F]Errada$/ }).click();
+      }
+      await telao.locator("#titulo-resultado", { hasText: `Resultado da pergunta ${n}` }).waitFor();
+      await telao.locator("#botao-proxima").click();
+    }
 
-    // Pódio nas duas telas, com os pontos da pergunta 1.
+    // Pódio nas duas telas.
     await telao.locator("#tela-fim").waitFor();
     await telao.locator("#podio .degrau-1 .nome-podio", { hasText: "Bia" }).waitFor();
     await celular.locator("#tela-fim").waitFor();
@@ -263,6 +290,7 @@ describe("uma partida pelas telas", () => {
     await telao.getByRole("radio", { name: /^Privada/ }).check();
     await telao.locator("#senha-sala").fill("turma3b");
     await telao.locator("#limite-sala").fill("5");
+    await telao.locator("#so-apresentar").check();
     await telao.locator("#botao-jogar").click();
     await telao.locator("#tela-espera").waitFor();
     await telao.locator("#acesso-sala", { hasText: "Privada" }).waitFor();
@@ -335,7 +363,7 @@ describe("uma partida pelas telas", () => {
     assert.equal(await celular.locator("dialog[open]").count(), 0, "nenhuma janela aberta ao voltar");
     await telao.locator("#lista li", { hasText: "Caio" }).waitFor({ state: "detached" });
 
-    // ----- Pelo código (o link do QR), a sala privada também pede a senha -----
+    // ----- Pelo código (o link com ele preenchido), a sala privada também pede a senha -----
     const pelaLista = await contextoCelular.newPage();
     pelaLista.on("pageerror", (erro) => erros.push(`pelo código: ${erro.message}`));
     await pelaLista.goto(`${base}/jogar.html?codigo=${codigo}`);
@@ -386,6 +414,7 @@ describe("uma partida pelas telas", () => {
 
     await telao.goto(`${base}/quiz.html?id=${dados.quiz.id}`);
     await telao.locator("#titulo", { hasText: "Quiz a dois" }).waitFor({ timeout: 5000 });
+    await telao.locator("#so-apresentar").check();
     await telao.locator("#botao-jogar").click();
     await telao.locator("#tela-espera").waitFor();
     const codigo = (await telao.locator("#codigo").textContent()).trim();
@@ -461,5 +490,90 @@ describe("uma partida pelas telas", () => {
     await contextoTelao.close();
     await contextoAna.close();
     await contextoBruno.close();
+  });
+
+  it("quem apresenta joga pelo telão, bane pelo ✕ e troca o quiz sem trocar o código", async () => {
+    const dono = criarCliente(base);
+    await dono.post("/api/usuarios", { nome: "Manda", email: "manda@exemplo.com", senha: "uma-senha-boa" });
+    const ids = {};
+    for (const titulo of ["Quiz de abertura", "Quiz seguinte"]) {
+      const { dados } = await dono.post("/api/quizzes", { titulo, perguntas: perguntas() });
+      await dono.post(`/api/quizzes/${dados.quiz.id}/publicar`);
+      ids[titulo] = dados.quiz.id;
+    }
+
+    const contextoTelao = await navegador.newContext();
+    const corte = dono.cookieAtual.indexOf("=");
+    await contextoTelao.addCookies([{ name: dono.cookieAtual.slice(0, corte), value: dono.cookieAtual.slice(corte + 1), url: base }]);
+    const telao = await contextoTelao.newPage();
+    const contextoAna = await navegador.newContext({ viewport: { width: 390, height: 800 } });
+    const ana = await contextoAna.newPage();
+    const contextoTroll = await navegador.newContext({ viewport: { width: 390, height: 800 } });
+    const troll = await contextoTroll.newPage();
+
+    const erros = [];
+    for (const [nome, pagina] of [["telão", telao], ["ana", ana], ["troll", troll]]) {
+      pagina.on("pageerror", (erro) => erros.push(`${nome}: ${erro.message}`));
+    }
+
+    await telao.goto(`${base}/quiz.html?id=${ids["Quiz de abertura"]}`);
+    await telao.locator("#titulo", { hasText: "Quiz de abertura" }).waitFor({ timeout: 5000 });
+    await telao.locator("#botao-jogar").click();
+    await telao.locator("#tela-espera").waitFor();
+    const codigo = (await telao.locator("#codigo").textContent()).trim();
+    assert.equal(await telao.locator("#titulo-quiz-sala").textContent(), "Quiz de abertura");
+
+    // Quem abre a sala joga (o padrão): a própria ficha, sem ✕.
+    const minhaFicha = telao.locator("#lista li.eu");
+    await minhaFicha.filter({ hasText: "Manda (você)" }).waitFor();
+    assert.equal(await minhaFicha.locator(".banir-jogador").count(), 0);
+
+    for (const [pagina, apelido] of [[ana, "Ana"], [troll, "Troll"]]) {
+      await pagina.goto(`${base}/jogar.html?codigo=${codigo}`);
+      await pagina.locator("#apelido").fill(apelido);
+      await pagina.locator("#botao").click();
+      await pagina.locator("#tela-espera").waitFor();
+    }
+
+    // ----- Banir: o ✕ da ficha, com confirmação -----
+    await telao.locator("#lista").getByRole("button", { name: "Banir Troll" }).click();
+    await telao.locator(".janela-confirmar").getByRole("button", { name: "Banir" }).click();
+
+    // O celular dele volta à entrada, com o motivo — e não fica tentando reconectar.
+    await troll.locator("#erro", { hasText: "Quem apresenta tirou você desta sala." }).waitFor();
+    await telao.locator("#lista li", { hasText: "Troll" }).waitFor({ state: "detached" });
+    assert.equal(await telao.locator("#lista li").count(), 2, "ficam quem apresenta e a Ana");
+
+    // ----- Trocar de quiz pelo painel -----
+    await telao.locator("#tela-espera").getByRole("button", { name: "⚙ Configurar sala" }).click();
+    const painel = telao.locator("#janela-sala");
+    // Quem foi banido aparece lá, para desfazer se foi engano.
+    await painel.locator("#config-banidos li", { hasText: "Troll" }).waitFor();
+
+    await painel.getByRole("button", { name: "Trocar de quiz" }).click();
+    await painel.locator("#busca-quiz-sala").fill("seguinte");
+    await painel.locator(".opcao-quiz-sala", { hasText: "Quiz seguinte" }).click();
+    await painel.getByRole("button", { name: "Salvar" }).click();
+    await painel.waitFor({ state: "hidden" });
+
+    // O mesmo código; o telão e o celular mostram o quiz novo.
+    await telao.locator("#titulo-quiz-sala", { hasText: "Quiz seguinte" }).waitFor();
+    assert.equal((await telao.locator("#codigo").textContent()).trim(), codigo);
+    await ana.locator("#titulo-sala", { hasText: "Quiz seguinte" }).waitFor();
+
+    // ----- Quem apresenta responde no telão e vê o próprio veredito -----
+    await telao.locator("#botao-comecar").click();
+    await telao.locator("#dica-jogar", { hasText: "Você também joga" }).waitFor();
+    await telao.locator("#alternativas li", { hasText: /^[A-F]Certa$/ }).click();
+    await telao.locator("#dica-jogar", { hasText: "Resposta enviada" }).waitFor();
+    await ana.locator("#alternativas li", { hasText: /^[A-F]Errada$/ }).click();
+
+    await telao.locator("#tela-resultado").waitFor();
+    await telao.locator("#meu-veredito", { hasText: "Você acertou!" }).waitFor();
+
+    assert.deepEqual(erros, []);
+    await contextoTelao.close();
+    await contextoAna.close();
+    await contextoTroll.close();
   });
 });

@@ -91,8 +91,15 @@
           <p class="estimativa-partida" id="partida-estimativa"></p>
           <p class="aviso-partida" id="partida-aviso"></p>
 
-          <!-- Quem pode entrar pelo lobby. O código e o QR do telão
-               entram sempre: são o atalho de quem está na sala. -->
+          <!-- Quem abre a sala também joga, respondendo no próprio telão.
+               Marcado, só conduz: o jeito de projetar para uma turma. -->
+          <label class="opcao-acesso opcao-jogar">
+            <input type="checkbox" id="so-apresentar">
+            <span><strong>Só apresentar</strong> — conduzo a partida sem jogar (para projetar numa turma, por exemplo)</span>
+          </label>
+
+          <!-- Quem pode entrar pelo lobby. O código do telão entra
+               sempre: é o atalho de quem está na sala. -->
           <fieldset class="acesso-partida" id="acesso-partida">
             <legend>Quem pode entrar</legend>
             <label class="opcao-acesso" id="opcao-publica">
@@ -101,7 +108,7 @@
             </label>
             <label class="opcao-acesso">
               <input type="radio" name="acesso" value="privada">
-              <span><strong>Privada</strong> — aparece no lobby com cadeado; só entra quem tiver a senha (pelo lobby, pelo código ou pelo QR)</span>
+              <span><strong>Privada</strong> — aparece no lobby com cadeado; só entra quem tiver a senha (pelo lobby ou pelo código)</span>
             </label>
             <div class="campo-senha-sala escondido" id="campo-senha-sala">
               <label for="senha-sala">Senha da sala</label>
@@ -652,6 +659,7 @@ $("botao-jogar").addEventListener("click", () => {
   if (leitura.quantidade < leitura.disponiveis) parametros.set("quantidade", leitura.quantidade);
   if (leitura.segundos !== null) parametros.set("segundos", leitura.segundos);
   if (limite !== null) parametros.set("limite", limite);
+  if ($("so-apresentar").checked) parametros.set("so_apresentar", "1");
 
   // A senha vai pelo sessionStorage, e não pelo endereço: na URL ela
   // ficaria no histórico do navegador de quem apresenta.

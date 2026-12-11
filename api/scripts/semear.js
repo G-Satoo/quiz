@@ -1,13 +1,19 @@
 // ============================================================
-// Semeia o banco com um quiz de demonstração
+// Semeia o banco com a conta de demonstração e um quiz dela
 //
 // Rode com:  npm run semear
 //
-// ATENÇÃO: apaga a conta de demonstração inteira antes de
-// recriar — e com ela vão os quizzes dela, pelo ON DELETE
-// CASCADE. É assim de propósito, para poder rodar várias vezes
-// sem empilhar dado nem falhar por e-mail repetido. Se você criar
-// quizzes de verdade, use uma conta sua: esta é descartável.
+// A conta demo é REAPROVEITADA se já existir: ela continua
+// administradora, com a foto, as notificações e os quizzes que já
+// tem (os do catálogo, inclusive). Só o quiz de exemplo abaixo é
+// refeito — o rascunho anterior com o mesmo título sai e entra o
+// novo. Assim dá para rodar de novo a qualquer momento, antes ou
+// depois do semear:catalogo, sem estragar nada.
+//
+// O quiz fica como RASCUNHO: não aparece no catálogo, e a sala dele
+// é sempre privada, com senha. Tem 10 perguntas, o mínimo para abrir
+// sala (MIN_PERGUNTAS) — com menos, o painel mostra "Incompleto". É
+// o rascunho que o semear:salas usa para a sala "sem título" do lobby.
 // ============================================================
 
 import "dotenv/config";
@@ -56,6 +62,36 @@ const QUIZ = {
         "A data da requisição"
       ],
       correta: 1
+    },
+    {
+      enunciado: "Quantos lados tem um hexágono?",
+      segundos: 15,
+      alternativas: ["Cinco", "Seis", "Sete", "Oito"],
+      correta: 1
+    },
+    {
+      enunciado: "Qual é o maior oceano da Terra?",
+      segundos: 15,
+      alternativas: ["Atlântico", "Índico", "Pacífico", "Ártico"],
+      correta: 2
+    },
+    {
+      enunciado: "Que gás as plantas tiram do ar para fazer a fotossíntese?",
+      segundos: 20,
+      alternativas: ["Oxigênio", "Gás carbônico", "Nitrogênio", "Hélio"],
+      correta: 1
+    },
+    {
+      enunciado: "Quem pintou a 'Mona Lisa'?",
+      segundos: 15,
+      alternativas: ["Michelangelo", "Rafael", "Leonardo da Vinci", "Caravaggio"],
+      correta: 2
+    },
+    {
+      enunciado: "Em HTML, qual tag cria um link?",
+      segundos: 20,
+      alternativas: ["<a>", "<link>", "<href>", "<url>"],
+      correta: 0
     }
   ]
 };
@@ -66,18 +102,30 @@ async function semear() {
   try {
     await cliente.query("BEGIN");
 
-    await cliente.query("DELETE FROM usuarios WHERE email = $1", [EMAIL]);
-
+    // Apagar e recriar a conta levaria junto o papel de
+    // administrador e deixaria os quizzes dela no catálogo como
+    // "autor desconhecido". Por isso: reaproveita, e só cria se
+    // não existir. A senha volta a ser a de demonstração.
     const { rows: usuarios } = await cliente.query(
       `INSERT INTO usuarios (nome, email, senha_hash)
-       VALUES ($1, $2, $3) RETURNING id`,
+       VALUES ($1, $2, $3)
+       ON CONFLICT (email) DO UPDATE SET senha_hash = EXCLUDED.senha_hash
+       RETURNING id`,
       ["Apresentador Demo", EMAIL, await gerarHash(SENHA)]
+    );
+    const usuarioId = usuarios[0].id;
+
+    // Só o exemplo de uma rodada anterior. Um quiz com o mesmo
+    // título que já foi publicado fica: ali já tem partida e nota.
+    await cliente.query(
+      "DELETE FROM quizzes WHERE usuario_id = $1 AND titulo = $2 AND situacao <> 'publicado'",
+      [usuarioId, QUIZ.titulo]
     );
 
     const { rows: quizzes } = await cliente.query(
       `INSERT INTO quizzes (usuario_id, titulo, descricao, tema)
        VALUES ($1, $2, $3, $2) RETURNING id`,
-      [usuarios[0].id, QUIZ.titulo, QUIZ.descricao]
+      [usuarioId, QUIZ.titulo, QUIZ.descricao]
     );
 
     for (const [ordem, pergunta] of QUIZ.perguntas.entries()) {
@@ -98,7 +146,7 @@ async function semear() {
 
     await cliente.query("COMMIT");
 
-    console.log(`Quiz "${QUIZ.titulo}" criado com ${QUIZ.perguntas.length} perguntas.`);
+    console.log(`Rascunho "${QUIZ.titulo}" criado com ${QUIZ.perguntas.length} perguntas.`);
     console.log(`\nEntre no painel com:\n  e-mail: ${EMAIL}\n  senha:  ${SENHA}\n`);
   } catch (erro) {
     await cliente.query("ROLLBACK");

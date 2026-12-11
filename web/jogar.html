@@ -81,7 +81,7 @@
       <ul class="alternativas escolhiveis" id="alternativas"></ul>
 
       <div id="aguardando" class="aviso escondido" style="margin-top:18px">
-        Resposta enviada. Dá para trocar até o tempo acabar.
+        <span id="aviso-resposta">Resposta enviada. Dá para trocar até o tempo acabar.</span>
       </div>
       <!-- Chegou no meio desta pergunta: assiste, e joga a próxima. -->
       <div id="assistindo" class="aviso escondido" style="margin-top:18px">
@@ -175,6 +175,8 @@ let meuId = null;
 // para a reconexão (na espera, quem cai precisa entrar de novo).
 let senhaSala = null;
 let cronometro = null;
+// O aviso de depois de responder (fecharEmBreve troca o texto).
+const AVISO_RESPOSTA = "Resposta enviada. Dá para trocar até o tempo acabar.";
 let meuResultado = null;
 // Esta pergunta (ou este resultado) a pessoa só assistiu: chegou no meio.
 let assistindo = false;
@@ -182,6 +184,9 @@ let assistindo = false;
 // (para dizer qual era a certa).
 let jogadoresNaSala = [];
 let ultimoResultado = null;
+// O quiz da sala agora. Quem apresenta pode trocá-lo entre uma
+// partida e outra — inclusive com a pessoa ainda no pódio.
+let quizDaSala = null;
 
 // sessionStorage e não localStorage: a identidade vale para ESTA
 // aba e esta partida. Com localStorage, abrir o quiz de novo
@@ -195,7 +200,7 @@ function mostrarErro(mensagem) {
   mostrar("entrada");
 }
 
-// ----- Vindo do QR code ou de um link: o código já vem na URL -----
+// ----- Vindo do lobby ou de um link: o código já vem na URL -----
 // Só letras e números, no tamanho de um código: o que vier além
 // disso não é código de sala, e não vai para o campo.
 const codigoDaUrl = (new URLSearchParams(location.search).get("codigo") ?? "")
@@ -284,7 +289,9 @@ $("formulario").addEventListener("submit", async (evento) => {
     }
     const { sala } = await resposta.json();
     if (sala.voce_apresenta) {
-      return mostrarErro("Você é quem apresenta esta sala. Para jogar, entre com outra conta ou sem conta.");
+      return mostrarErro(sala.apresentador_joga
+        ? "Você é quem apresenta esta sala, e já joga por ela: responda na tela de apresentar."
+        : "Você é quem apresenta esta sala. Para jogar, ligue “Eu também jogo” em Configurar sala, ou entre com outra conta.");
     }
     // Privada: a senha, mesmo com o código certo. Quem confere é o
     // servidor, na entrada; aqui só não deixa ir sem ela.
@@ -330,6 +337,9 @@ function tratar(mensagem) {
       return;
     }
     sessionStorage.removeItem(GUARDADO);
+    // Banido: a sala acabou para esta pessoa. O Voltar não pergunta
+    // mais "sair da sala?" — já saiu.
+    if (mensagem.codigo === "banido") partidaAcabou = true;
     // Senha errada (ou faltando): volta ao formulário com o código da
     // sala e o campo da senha à vista, para tentar de novo.
     if (["senha-incorreta", "senha-necessaria"].includes(mensagem.codigo)) {
@@ -345,11 +355,8 @@ function tratar(mensagem) {
     // O nome que vale é o que o servidor deu (com conta, o da conta).
     apelido = mensagem.voce.apelido;
 
-    // Quem jogou é quem mais viu o conteúdo de perto. A denúncia
-    // em si acontece no catálogo, que já sabe quem está logado.
-    if (mensagem.sala.quizId) {
-      $("link-denunciar").href = `index.html?denunciar=${mensagem.sala.quizId}`;
-    }
+    mostrarSala(mensagem.sala);
+    apontarDenuncia();
 
     try {
       sessionStorage.setItem(
@@ -358,7 +365,6 @@ function tratar(mensagem) {
       );
     } catch {}
 
-    $("titulo-sala").textContent = mensagem.sala.titulo;
     $("meu-apelido").textContent = mensagem.voce.apelido;
     prenderVoltar();
 
@@ -368,6 +374,9 @@ function tratar(mensagem) {
     if (mensagem.sala.fase === "aguardando") mostrar("espera");
     return;
   }
+
+  // Quem apresenta trocou o quiz da sala (ou outra configuração).
+  if (mensagem.tipo === "sala-atualizada") return mostrarSala(mensagem.sala);
 
   if (mensagem.tipo === "jogadores") {
     $("total").textContent = mensagem.jogadores.length;
@@ -380,6 +389,7 @@ function tratar(mensagem) {
   if (mensagem.tipo === "respondeu") {
     $("ja-responderam").textContent = mensagem.quantos;
     $("quantos-jogam").textContent = mensagem.total;
+    if (mensagem.fechaEm) fecharEmBreve(mensagem.fechaEm);
     return;
   }
 
@@ -419,9 +429,29 @@ function tratar(mensagem) {
   }
 }
 
+function mostrarSala(sala) {
+  $("titulo-sala").textContent = sala.titulo;
+  quizDaSala = sala.quizId ?? quizDaSala;
+}
+
+/**
+ * "Denunciar este quiz", no fim, leva ao quiz que foi JOGADO. Aponta
+ * quando a pergunta chega (a partida andando não troca de quiz), e
+ * não quando a sala muda: trocar o quiz com a pessoa no pódio faria
+ * o link denunciar o quiz seguinte.
+ *
+ * Quem jogou é quem mais viu o conteúdo de perto. A denúncia em si
+ * acontece no catálogo, que já sabe quem está logado.
+ */
+function apontarDenuncia() {
+  if (quizDaSala) $("link-denunciar").href = `index.html?denunciar=${quizDaSala}`;
+}
+
 function mostrarPergunta(mensagem) {
+  apontarDenuncia();
   mostrar("pergunta");
   $("aguardando").classList.add("escondido");
+  $("aviso-resposta").textContent = AVISO_RESPOSTA;
   meuResultado = null;
   partidaAcabou = false;
   assistindo = Boolean(mensagem.espectador);
@@ -575,6 +605,18 @@ function pararCronometro() {
     clearInterval(cronometro);
     cronometro = null;
   }
+}
+
+/**
+ * Todo mundo respondeu: a pergunta fecha em poucos segundos (o
+ * servidor dá essa folga para quem quiser trocar). O contador pula
+ * para esse tempo, e quem já respondeu fica sabendo que ainda dá.
+ */
+function fecharEmBreve(segundos) {
+  const restante = Number($("cronometro").textContent);
+  if (!cronometro || !(restante > segundos)) return;
+  iniciarCronometro(segundos);
+  $("aviso-resposta").textContent = `Todo mundo respondeu: fecha em ${segundos} s. Ainda dá para trocar.`;
 }
 
 function mostrarResultado(mensagem) {

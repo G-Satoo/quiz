@@ -69,8 +69,9 @@ try {
   await telao.waitForTimeout(600);
   await foto(telao, "preparar-partida.png");
 
-  await telao.goto(`${BASE}/index.html?apresentar=${quiz.id}&quantidade=10&segundos=20`);
-  await telao.locator("#qr-sala svg").waitFor();
+  // Só apresentar: o telão conduz, e o pódio é dos três jogadores.
+  await telao.goto(`${BASE}/index.html?apresentar=${quiz.id}&quantidade=10&segundos=20&so_apresentar=1`);
+  await telao.locator("#codigo", { hasText: /^[A-Z0-9]{6}$/ }).waitFor();
   const codigo = (await telao.locator("#codigo").textContent()).trim();
 
   // ----- Três jogadores, para o pódio ter três degraus -----
@@ -103,7 +104,7 @@ try {
     }
 
     // A Ana sempre acerta (a foto do celular é a dela: "Acertou",
-    // com pontos); os outros respondem alternativas diferentes, em
+    // com a sequência de acertos); os outros respondem alternativas diferentes, em
     // tempos diferentes, e o placar fica com cara de partida de verdade.
     for (const [n, pagina] of jogadores.entries()) {
       await pagina.waitForTimeout(250 * n);
@@ -118,7 +119,12 @@ try {
 
     await telao.locator("#tela-resultado").waitFor();
     if (i === 0) await foto(telao, "telao-resultado.png");
-    if (i === 1) await foto(jogadores[0], "celular-resultado.png");
+    if (i === 1) {
+      // O veredito entra com um pulinho e confete: a foto espera parar.
+      await jogadores[0].locator("#cartao-veredito").waitFor();
+      await jogadores[0].waitForTimeout(1200);
+      await foto(jogadores[0], "celular-resultado.png");
+    }
 
     await telao.locator("#botao-proxima").click();
   }

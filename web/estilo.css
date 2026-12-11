@@ -2229,7 +2229,7 @@ button.botao-acao.discreto { border: 1px solid var(--borda); }
 
 
 /* ============================================================
-   Busca, abas do ranking, QR da sala, pódio, sequência, histórico
+   Busca, abas do ranking, pódio, sequência, histórico
    ============================================================ */
 
 .busca-catalogo { width: 100%; max-width: 420px; margin: 0 0 14px; }
@@ -2238,17 +2238,6 @@ button.botao-acao.discreto { border: 1px solid var(--borda); }
 .abas-ranking .filtro { padding: 4px 12px; font-size: 12px; }
 .ranking-vazio { margin: 4px 0 0; font-size: 14px; color: var(--texto-fraco); }
 
-/* O QR precisa de fundo branco e margem para a câmera ler. */
-.qr-sala {
-  width: 168px;
-  margin: 22px auto 6px;
-  padding: 8px;
-  border-radius: 10px;
-  background: #fff;
-  line-height: 0;
-}
-.qr-sala svg { width: 100%; height: auto; display: block; }
-.legenda-qr { font-size: 13px; color: var(--texto-fraco); }
 
 /* ----- Pódio ----- */
 .podio {
@@ -3849,7 +3838,12 @@ a.card-jogador:hover .nome-jogador { text-decoration: underline; }
 
 /* No telão: quem pode entrar nesta sala. */
 .acesso-sala { margin-top: 14px; display: flex; justify-content: center; }
-.acesso-sala .selo-acesso { font-size: 14px; padding: 4px 12px; }
+/* No telão o selo é uma frase inteira: num celular ela quebra a linha
+   em vez de passar da tela (o selo do lobby é curto e não quebra). */
+.acesso-sala .selo-acesso {
+  font-size: 14px; padding: 4px 12px; white-space: normal; text-align: center;
+  max-width: 100%; border-radius: 14px;
+}
 
 /* Na página do quiz: escolher quem pode entrar. */
 .acesso-partida { border: 0; padding: 0; margin: 18px 0 0; display: grid; gap: 8px; }
@@ -3974,3 +3968,121 @@ a.card-jogador:hover .nome-jogador { text-decoration: underline; }
 @media (prefers-reduced-motion: reduce) {
   .cartao-veredito.animar, .cartao-veredito.animar .icone-veredito { animation: none !important; }
 }
+
+/* ============================================================
+   Quem apresenta manda na sala: resumo, banir e configurar
+   ============================================================ */
+
+/* Na sala de espera: o quiz que vai ser jogado, e o botão de mudar. */
+.resumo-sala {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin-top: 16px;
+  padding: 14px 18px;
+  background: var(--superficie);
+  border: 1px solid var(--borda);
+  border-radius: var(--raio);
+}
+.resumo-sala-texto { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.rotulo-resumo { font-size: 12px; color: var(--texto-fraco); text-transform: uppercase; letter-spacing: 0.06em; }
+.titulo-resumo { font-size: 18px; overflow-wrap: anywhere; }
+.detalhe-resumo { font-size: 14px; color: var(--texto-fraco); }
+.botao-configurar { white-space: nowrap; flex: none; }
+
+@media (max-width: 560px) {
+  .resumo-sala { flex-direction: column; align-items: stretch; }
+}
+
+/* Os botões da pergunta e do resultado: quebram linha no celular. */
+.acoes-partida { display: flex; align-items: center; gap: 12px 16px; flex-wrap: wrap; margin-top: 20px; }
+
+/* O ✕ de banir, dentro da ficha de cada jogador. Discreto de
+   propósito: o telão é projetado, e a ação é de quem apresenta. */
+.jogadores .banir-jogador {
+  padding: 2px 4px;
+  margin: 0 -6px 0 0;
+  background: transparent;
+  color: var(--texto-fraco);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1;
+  border-radius: 999px;
+  opacity: 0.55;
+}
+.jogadores .banir-jogador:hover,
+.jogadores .banir-jogador:focus-visible { opacity: 1; color: var(--erro); filter: none; }
+
+/* No pódio: com que quiz a próxima partida começa. */
+.proximo-quiz { margin: 14px 0 0; font-size: 14px; color: var(--texto-fraco); }
+
+/* A janela de configurar: mais larga que as outras, e rola por
+   dentro em tela baixa (o celular deitado, o notebook pequeno). */
+.janela-sala { width: min(560px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow-y: auto; }
+.secao-sala { border: 0; padding: 0; margin: 0 0 18px; min-width: 0; }
+.secao-sala legend,
+.secao-jogadores h3 {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--texto-fraco);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  margin-bottom: 8px;
+  padding: 0;
+}
+.secao-jogadores { margin: 22px 0 0; padding-top: 16px; border-top: 1px solid var(--borda); }
+.secao-jogadores h3 { margin: 0 0 8px; }
+.secao-jogadores h3 + .lista-gerenciar { margin-bottom: 14px; }
+.contagem-config { font-weight: 500; text-transform: none; letter-spacing: 0; }
+
+.quiz-escolhido { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
+.quiz-escolhido strong { overflow-wrap: anywhere; }
+.quiz-escolhido button { flex: none; padding: 8px 14px; font-size: 14px; }
+
+.escolher-quiz { margin-bottom: 12px; }
+.escolher-quiz input { margin-bottom: 8px; }
+.lista-quiz-sala {
+  list-style: none;
+  margin: 0;
+  padding: 4px;
+  max-height: 240px;
+  overflow-y: auto;
+  border: 1px solid var(--borda);
+  border-radius: var(--raio);
+}
+.lista-quiz-sala .vazio { padding: 10px; font-size: 14px; }
+.opcao-quiz-sala {
+  display: grid;
+  gap: 2px;
+  width: 100%;
+  padding: 8px 10px;
+  background: transparent;
+  color: var(--texto);
+  text-align: left;
+  font-weight: 500;
+}
+.opcao-quiz-sala span { font-size: 13px; color: var(--texto-fraco); font-weight: 400; }
+.opcao-quiz-sala:hover { background: var(--fundo); filter: none; }
+.opcao-quiz-sala.escolhido { background: rgba(78, 163, 255, 0.12); }
+
+.lista-gerenciar { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.lista-gerenciar li { display: flex; align-items: center; gap: 10px; min-height: 36px; }
+.lista-gerenciar li.offline { opacity: 0.5; }
+.lista-gerenciar .avatar-ficha { width: 28px; height: 28px; font-size: 13px; flex: none; }
+.nome-gerenciar { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.lista-gerenciar button { padding: 6px 12px; font-size: 13px; flex: none; }
+
+/* Quem apresenta também joga: a escolha, na página do quiz e no painel. */
+.opcao-jogar { margin: 14px 0 12px; }
+.cartao-partida .opcao-jogar { margin-bottom: 0; }
+.opcao-jogar input[type="checkbox"] { width: auto; flex: none; margin: 3px 0 0; padding: 0; accent-color: var(--destaque); }
+
+/* No telão, quem apresenta e joga: a dica abaixo das alternativas e o
+   próprio veredito no resultado. */
+.dica-jogar { margin: 14px 0 0; font-size: 14px; color: var(--texto-fraco); }
+.meu-veredito { margin: -6px 0 14px; font-size: 18px; font-weight: 700; color: var(--texto-fraco); }
+.meu-veredito.acertou { color: var(--sucesso); }
+.meu-veredito.errou { color: var(--erro); }
+
+/* A própria ficha, na sala de espera do telão. */
+.jogadores li.eu { border-color: var(--destaque); }

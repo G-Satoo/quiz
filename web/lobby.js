@@ -1,14 +1,14 @@
 // ============================================================
 // Lobby: as salas abertas agora
 //
-// O jeito de achar uma partida sem ter o código. O código e o QR
-// continuam sendo o atalho de quem está vendo o telão; o lobby é
-// para quem chegou procurando o que jogar.
+// O jeito de achar uma partida sem ter o código. O código continua
+// sendo o atalho de quem está vendo o telão (ou recebeu do
+// apresentador); o lobby é para quem chegou procurando o que jogar.
 //
 // Cada sala diz quem pode entrar:
 //   Pública                 entra com um clique
-//   Privada · com senha     entra quem souber a senha — pelo lobby,
-//                           pelo código ou pelo QR, sempre com ela
+//   Privada · com senha     entra quem souber a senha — pelo lobby
+//                           ou pelo código, sempre com ela
 //
 // O servidor não manda o código de uma sala privada: a senha certa é
 // trocada por ele em POST /api/salas/lobby/:id/entrar.
@@ -254,8 +254,8 @@ function estaCheia(sala) {
 let escolher = irParaSala;
 
 /**
- * Leva à tela do jogador com o código preenchido — o mesmo caminho
- * do QR: falta só o apelido (ou, com conta, confirmar).
+ * Leva à tela do jogador com o código preenchido: falta só o
+ * apelido (ou, com conta, confirmar).
  */
 function irParaSala(codigo) {
   location.href = `jogar.html?codigo=${encodeURIComponent(codigo)}`;

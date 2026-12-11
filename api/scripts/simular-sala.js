@@ -96,7 +96,9 @@ async function sessaoDe(email) {
 
 async function abrirSala() {
   const { rows: [quiz] } = await pool.query(
-    "SELECT id, titulo FROM quizzes WHERE titulo = $1 AND situacao = 'publicado' ORDER BY id LIMIT 1", [QUIZ]
+    `SELECT q.id, q.titulo,
+            (SELECT COUNT(*) FROM perguntas p WHERE p.quiz_id = q.id AND p.ativa)::int AS perguntas
+       FROM quizzes q WHERE q.titulo = $1 AND q.situacao = 'publicado' ORDER BY q.id LIMIT 1`, [QUIZ]
   );
   const { rows: [pessoa] } = await pool.query("SELECT id FROM usuarios WHERE email = $1", [APRESENTADOR]);
   if (!quiz || !pessoa) throw new Error(`Falta "${QUIZ}" ou a conta ${APRESENTADOR}: rode npm run semear:catalogo.`);
@@ -118,7 +120,7 @@ async function abrirSala() {
     const codigo = gerarCodigo();
     const criou = await salas.criar(codigo, {
       quizId: quiz.id, apresentadorId: pessoa.id, titulo: quiz.titulo,
-      segundos: SEGUNDOS, publica: true, noCatalogo: true, limite: 30
+      segundos: SEGUNDOS, publica: true, noCatalogo: true, limite: 30, disponiveis: quiz.perguntas
     });
     if (criou) {
       await redis.set(CHAVE_SIMULADA, codigo);
@@ -151,9 +153,9 @@ async function apresentar(codigo, cookie) {
   const conexao = await conectar(cookie);
   let proximoPasso = null;
 
-  // Cada fase marca o que fazer depois. Um relógio de segurança fecha
-  // a pergunta se o resultado não vier (o cronômetro do servidor não
-  // sobrevive a um restart dele).
+  // Cada fase marca o que fazer depois. A pergunta no ar ninguém
+  // fecha: ela fecha sozinha, no servidor (que religa o cronômetro
+  // depois de um restart). Quem apresenta só avança depois do resultado.
   conexao.aoReceber(async (mensagem) => {
     // Só a troca de fase cancela o passo marcado ("respondeu" e a
     // lista de jogadores chegam no meio e não mudam nada).
@@ -161,7 +163,6 @@ async function apresentar(codigo, cookie) {
 
     if (mensagem.tipo === "pergunta") {
       dizer(`Pergunta ${mensagem.indice + 1} de ${mensagem.total}: ${mensagem.enunciado}`);
-      proximoPasso = setTimeout(() => conexao.enviar({ tipo: "proxima" }), (mensagem.segundos + 4) * 1000);
     }
 
     if (mensagem.tipo === "resultado") {

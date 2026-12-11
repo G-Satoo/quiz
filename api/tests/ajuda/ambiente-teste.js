@@ -22,6 +22,11 @@ process.env.DATABASE_URL =
 process.env.REDIS_URL = process.env.REDIS_URL_TESTE || "redis://localhost:6383";
 
 process.env.DATABASE_SSL = "false";
+
+// Todo mundo respondeu: no jogo, a pergunta ainda fica 3 segundos
+// aberta para quem quiser trocar. Aqui, 300 ms — dá para testar a
+// troca nessa folga sem cada pergunta da suíte esperar 3 segundos.
+process.env.FOLGA_TODOS_RESPONDERAM_MS = "300";
 process.env.COOKIE_SEGURO = "false";
 
 // Os testes NUNCA chamam a IA de verdade: sem chave, sem cota,

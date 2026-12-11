@@ -19,12 +19,16 @@
 //      Vale a última escolha, e o tempo dela para os pontos de
 //      velocidade. Trocar não ensina nada: se acertou, só se sabe
 //      quando a pergunta fecha — para todo mundo ao mesmo tempo.
+//      Quando todo mundo já respondeu, a pergunta ainda fica aberta
+//      uma folga curta (fecharEmBreve): sem ela, quem respondia por
+//      último fechava a pergunta no clique e nunca podia trocar.
 //
-// LIMITAÇÃO CONHECIDA (fase 4): o fechamento automático da
-// pergunta é um setTimeout deste processo. Se o servidor
-// reiniciar com uma pergunta no ar, ninguém a fecha — o
-// apresentador precisa avançar na mão. O estado para resolver
-// isso já está no Redis (inicio_ms); falta quem o leia ao subir.
+// O fechamento automático da pergunta é um setTimeout deste
+// processo, e um restart do servidor o perde. Quem apresenta não
+// fecha pergunta na mão (os pontos dependem do tempo), então quem o
+// religa é o próprio servidor: quando alguém volta à sala depois da
+// queda, retomarCronometro lê a hora de início no Redis e agenda o
+// fechamento para o tempo que sobra.
 // ============================================================
 
 import { pool } from "../../db/pool.js";
@@ -35,6 +39,12 @@ import { bonusDaSequencia, pontosDoAcerto } from "./pontuacao.js";
 // responde no último segundo é punido pela latência, não pelo
 // atraso.
 const TOLERANCIA_MS = 400;
+
+// Todo mundo respondeu: quanto a pergunta ainda fica aberta, para
+// quem quiser trocar. Nos testes é curta (ver ambiente-teste.js),
+// senão cada pergunta da suíte esperaria 3 segundos à toa.
+export const FOLGA_TODOS_RESPONDERAM_MS =
+  Number(process.env.FOLGA_TODOS_RESPONDERAM_MS) || 3000;
 
 // Os cronômetros em andamento, um por sala. Vivem no processo
 // porque são setTimeout — ver a limitação no topo do arquivo.
@@ -175,6 +185,46 @@ export async function abrirPergunta(codigo, indice, { transmitir, aoFechar }) {
   cronometros.set(codigo, cronometro);
 
   return pergunta;
+}
+
+/**
+ * Todo mundo respondeu: a pergunta fecha daqui a
+ * FOLGA_TODOS_RESPONDERAM_MS — ou no fim do tempo dela, se isso vier
+ * antes. Devolve em quantos milissegundos ela fecha (null se não há
+ * pergunta aberta).
+ *
+ * O cronômetro de antes dá lugar a este. Ele não é refeito a cada
+ * troca de resposta: a folga conta de quando o último respondeu, e
+ * ninguém segura a sala trocando sem parar.
+ */
+export async function fecharEmBreve(codigo, aoFechar) {
+  const { fase, indice, inicioMs } = await salas.lerPerguntaAberta(codigo);
+  if (fase !== "pergunta") return null;
+
+  const pergunta = (await salas.lerPerguntas(codigo))?.[indice];
+  if (!pergunta) return null;
+
+  const restanteMs = pergunta.segundos * 1000 + TOLERANCIA_MS - (Date.now() - inicioMs);
+
+  // O tempo acaba antes da folga: o cronômetro da pergunta já fecha.
+  if (restanteMs <= FOLGA_TODOS_RESPONDERAM_MS) return Math.max(0, restanteMs);
+
+  cancelarCronometro(codigo);
+
+  const cronometro = setTimeout(async () => {
+    cronometros.delete(codigo);
+
+    // Com mais de uma instância, este cronômetro pode morar numa
+    // instância e o fechamento acontecer em outra. Se a pergunta já
+    // fechou e a próxima abriu, fechar agora encerraria a errada.
+    const agora = await salas.lerPerguntaAberta(codigo);
+    if (agora.fase === "pergunta" && agora.indice === indice) aoFechar();
+  }, FOLGA_TODOS_RESPONDERAM_MS);
+
+  cronometro.unref(); // ver abrirPergunta
+  cronometros.set(codigo, cronometro);
+
+  return FOLGA_TODOS_RESPONDERAM_MS;
 }
 
 /**
@@ -389,33 +439,6 @@ export async function situacaoParaQuemVolta(codigo, jogadorId, { novo = false } 
 }
 
 /**
- * Tira do ar a pergunta aberta SEM contar ponto. É o que acontece
- * quando o apresentador encerra a partida no meio de uma pergunta:
- * quem ainda não respondeu não teve a chance, então ela não vale
- * para ninguém.
- *
- * Reserva o fechamento como os outros caminhos (ver
- * salas.reservarFechamento): se a última resposta fechou a pergunta
- * um instante antes, ela já contou, e fica contada. Nesse caso
- * espera esse fechamento terminar — senão o fim da partida saía
- * com o placar sem esses pontos, e o resultado da pergunta chegava
- * às telas DEPOIS do pódio.
- */
-export async function descartarPerguntaAberta(codigo) {
-  cancelarCronometro(codigo);
-
-  const { fase, indice } = await salas.lerPerguntaAberta(codigo);
-  if (fase !== "pergunta") return;
-
-  if (await salas.reservarFechamento(codigo, indice)) return;
-
-  for (let i = 0; i < 100; i++) {
-    if ((await salas.lerPerguntaAberta(codigo)).fase !== "pergunta") return;
-    await new Promise((resolver) => setTimeout(resolver, 20));
-  }
-}
-
-/**
  * Quantas pessoas podem responder a pergunta que está no ar: todos,
  * menos quem chegou no meio dela. É contra esse número que se decide
  * "todo mundo já respondeu" — senão a pergunta ficaria esperando quem
@@ -434,6 +457,36 @@ export async function contarRespostas(codigo) {
   if (indice === null) return 0;
 
   return (await salas.lerRespostas(codigo, indice)).length;
+}
+
+/**
+ * Religa o cronômetro da pergunta no ar, se este processo não tem
+ * um — o servidor reiniciou, ou a pergunta abriu em outra instância
+ * que caiu. Fecha no tempo que sobra (na hora, se já acabou).
+ *
+ * Dois cronômetros para a mesma pergunta, em instâncias diferentes,
+ * não contam ponto duas vezes: quem fecha reserva o fechamento antes
+ * (ver salas.reservarFechamento).
+ */
+export async function retomarCronometro(codigo, aoFechar) {
+  if (cronometros.has(codigo)) return;
+
+  const { fase, indice, inicioMs } = await salas.lerPerguntaAberta(codigo);
+  if (fase !== "pergunta" || inicioMs === null) return;
+
+  const pergunta = (await salas.lerPerguntas(codigo))?.[indice];
+  if (!pergunta) return;
+
+  const restanteMs = Math.max(0, pergunta.segundos * 1000 + TOLERANCIA_MS - (Date.now() - inicioMs));
+
+  const cronometro = setTimeout(async () => {
+    cronometros.delete(codigo);
+    const agora = await salas.lerPerguntaAberta(codigo);
+    if (agora.fase === "pergunta" && agora.indice === indice) aoFechar();
+  }, restanteMs);
+
+  cronometro.unref(); // ver abrirPergunta
+  cronometros.set(codigo, cronometro);
 }
 
 export function esquecerCronometro(codigo) {

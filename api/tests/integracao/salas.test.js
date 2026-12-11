@@ -77,7 +77,7 @@ async function publicar(quizId) {
 }
 
 // O quiz de criarSala é rascunho: a sala dele é privada, e sala
-// privada sempre tem senha (pelo lobby, pelo código ou pelo QR).
+// privada sempre tem senha (pelo lobby ou pelo código).
 const SENHA_SALA = "senha-da-sala";
 
 async function criarSala() {
@@ -95,7 +95,8 @@ async function criarSala() {
     }))
   });
 
-  const { dados } = await cliente.post("/api/salas", { quiz_id: criado.quiz.id, senha: SENHA_SALA });
+  // Só apresentar: os testes daqui contam a lista sem quem apresenta.
+  const { dados } = await cliente.post("/api/salas", { quiz_id: criado.quiz.id, senha: SENHA_SALA, apresentador_joga: false });
   return { ...dados.sala, quizId: criado.quiz.id, cookie: cliente.cookieAtual, senha: SENHA_SALA };
 }
 
@@ -485,14 +486,22 @@ describe("partida montada pelo apresentador", () => {
       assert.equal(resposta.status, 400, `segundos ${segundos}`);
     }
   });
+
+  it("pedido recusado não conta acesso: só conta a sala que abriu", async () => {
+    const { resposta, quizId } = await salaComAcesso({ segundos: 5 });
+    assert.equal(resposta.status, 400);
+
+    const { rows } = await pool.query("SELECT partidas FROM quizzes WHERE id = $1", [quizId]);
+    assert.equal(rows[0].partidas, 0);
+  });
 });
 
 // ============================================================
 // Lobby: as salas abertas, para achar uma sem o código
 //
-// O código e o QR continuam entrando direto. O lobby lista todas
-// as salas e diz quem pode entrar: pública (um clique), privada
-// com senha, ou privada só com o código.
+// O código continua entrando direto. O lobby lista todas as salas
+// e diz quem pode entrar: pública (um clique) ou privada, com
+// senha.
 // ============================================================
 
 /** Quiz do apresentador, publicado ou não, e uma sala com o acesso pedido. */
@@ -509,7 +518,7 @@ async function salaComAcesso(acesso, { publicado = true } = {}) {
     }))
   });
   if (publicado) await publicar(criado.quiz.id);
-  const resposta = await cliente.post("/api/salas", { quiz_id: criado.quiz.id, ...acesso });
+  const resposta = await cliente.post("/api/salas", { quiz_id: criado.quiz.id, apresentador_joga: false, ...acesso });
   return { resposta, sala: resposta.dados?.sala, quizId: criado.quiz.id };
 }
 

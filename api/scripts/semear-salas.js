@@ -58,15 +58,20 @@ async function idDaConta(email) {
   return rows[0]?.id ?? null;
 }
 
+// Quantas perguntas o quiz tem: o telão mostra no resumo da sala.
+const PERGUNTAS_ATIVAS =
+  "(SELECT COUNT(*) FROM perguntas p WHERE p.quiz_id = q.id AND p.ativa)::int AS perguntas";
+
 async function quizDa(sala) {
   const { rows } = sala.rascunhoDe
     ? await pool.query(
-        `SELECT q.id, q.titulo FROM quizzes q JOIN usuarios u ON u.id = q.usuario_id
+        `SELECT q.id, q.titulo, ${PERGUNTAS_ATIVAS} FROM quizzes q JOIN usuarios u ON u.id = q.usuario_id
           WHERE u.email = $1 AND q.situacao <> 'publicado' ORDER BY q.id LIMIT 1`,
         [sala.rascunhoDe]
       )
     : await pool.query(
-        "SELECT id, titulo FROM quizzes WHERE titulo = $1 AND situacao = 'publicado' ORDER BY id LIMIT 1",
+        `SELECT q.id, q.titulo, ${PERGUNTAS_ATIVAS} FROM quizzes q
+          WHERE q.titulo = $1 AND q.situacao = 'publicado' ORDER BY q.id LIMIT 1`,
         [sala.titulo]
       );
   return rows[0] ?? null;
@@ -78,7 +83,7 @@ async function abrir(quiz, apresentadorId, { publica = false, senha = null, noCa
     const codigo = gerarCodigo();
     const criou = await salas.criar(codigo, {
       quizId: quiz.id, apresentadorId, titulo: quiz.titulo, publica, senhaHash, noCatalogo,
-      limite: limite ?? salas.MAX_JOGADORES
+      limite: limite ?? salas.MAX_JOGADORES, disponiveis: quiz.perguntas
     });
     if (criou) return codigo;
   }

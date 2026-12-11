@@ -20,6 +20,7 @@ import { gerarCodigo, normalizarCodigo } from "../util/codigo.js";
 import { lerInteiro, MIN_PERGUNTAS, MIN_SEGUNDOS, MAX_SEGUNDOS } from "../util/validacao.js";
 import { conferirSenha, gerarHash } from "../servicos/senha.js";
 import * as salas from "../tempo-real/salas.js";
+import { anunciarMudancaNaSala, resumoDaSala, sincronizarApresentador } from "../tempo-real/servidor-ws.js";
 
 const router = Router();
 
@@ -202,7 +203,9 @@ router.get(
           jogadores: (await salas.listarJogadores(codigo)).length,
           // Privada: a tela pede a senha antes de entrar.
           privada: !sala.publica,
-          voce_apresenta: Boolean(req.usuarioId) && req.usuarioId === sala.apresentadorId
+          voce_apresenta: Boolean(req.usuarioId) && req.usuarioId === sala.apresentadorId,
+          // Para a tela dizer a quem apresenta onde ele joga (no telão).
+          apresentador_joga: sala.apresentadorJoga
         }
       });
     } catch (erro) {
@@ -239,102 +242,58 @@ router.post(
 
       if (quizId === null) return res.status(400).json({ erro: "Informe o quiz" });
 
-      const { rows } = await pool.query(
-        `SELECT q.id, q.titulo, q.situacao, q.usuario_id,
-                (SELECT COUNT(*) FROM perguntas p
-                  WHERE p.quiz_id = q.id AND p.ativa)::int AS perguntas
-           FROM quizzes q
-          WHERE q.id = $1`,
-        [quizId]
-      );
-
-      // Publicado, qualquer um apresenta. Rascunho, só o dono —
-      // numa sala privada, para quem tiver o código. É o jeito de
-      // testar com os amigos antes de pedir aprovação; e quem entra
-      // pelo código escolheu entrar. A partida só não vale ranking
-      // (ver gravarResultados).
-      const publicado = rows[0]?.situacao === "publicado";
-
-      if (rows.length === 0 || (!publicado && rows[0].usuario_id !== req.usuarioId)) {
-        return res.status(404).json({ erro: "Quiz não encontrado" });
-      }
-
-      // Salvar já exige o mínimo, mas quiz antigo (de antes da
-      // regra) pode estar abaixo dele. Barrar aqui é mais gentil
-      // do que deixar 20 pessoas entrarem numa partida curta — e
-      // mantém o ranking justo, que soma pontos por pergunta.
-      if (rows[0].perguntas < MIN_PERGUNTAS) {
-        return res.status(400).json({
-          erro: `Este quiz tem ${rows[0].perguntas} pergunta(s) ativa(s); são precisas pelo menos ${MIN_PERGUNTAS}`
-        });
-      }
-
-      // Abrir uma sala é o evento que mede popularidade aqui.
-      // Não conta quantos jogaram — isso exige histórico, que é
-      // a fase 5 —, conta quantas vezes alguém decidiu
-      // apresentar este quiz. É o dado honesto disponível hoje.
-      //
-      // UPDATE direto, sem ler antes: incrementar lendo e
-      // escrevendo perderia contagem quando duas salas do mesmo
-      // quiz fossem abertas ao mesmo tempo.
-      // Duas escritas, cada uma com o seu papel: a linha em
-      // `aberturas` guarda QUANDO (e é o que permite cortar por
-      // semana ou por dia); o contador em `quizzes` guarda o
-      // total, que aparece em toda listagem e seria caro de
-      // somar a cada carregamento.
-      // Só quiz publicado conta acesso. Senão, abrir cem salas
-      // vazias do próprio rascunho seria o jeito de ele estrear no
-      // catálogo já em "mais acessados".
-      if (publicado) {
-        await pool.query(
-          `WITH registro AS (
-             INSERT INTO aberturas (quiz_id) VALUES ($1)
-           )
-           UPDATE quizzes SET partidas = partidas + 1 WHERE id = $1`,
-          [quizId]
-        );
-      }
+      const { quiz, status, erro: erroQuiz } = await lerQuizApresentavel(quizId, req.usuarioId);
+      if (erroQuiz) return res.status(status).json({ erro: erroQuiz });
 
       // A partida do jeito que o apresentador montou: quantas
       // perguntas e quantos segundos cada. Os dois são opcionais —
       // sem eles, entram todas, cada uma com o seu tempo.
-      const { quantidade, segundos, erro: erroConfig } = lerConfiguracao(req.body, rows[0].perguntas);
+      const { quantidade, segundos, erro: erroConfig } = lerConfiguracao(req.body, quiz.perguntas);
       if (erroConfig) return res.status(400).json({ erro: erroConfig });
 
-      const { publica, senha, erro: erroAcesso } = lerAcesso(req.body, publicado);
+      const { publica, senha, erro: erroAcesso } = lerAcesso(req.body, quiz.publicado);
       if (erroAcesso) return res.status(400).json({ erro: erroAcesso });
 
-      // Quantas pessoas cabem. Em branco, o máximo do site.
-      const vazioLimite = [undefined, null, ""].includes(req.body?.limite);
-      const limite = vazioLimite ? salas.MAX_JOGADORES : Number(req.body.limite);
-      if (!Number.isInteger(limite) || limite < salas.MIN_LIMITE || limite > salas.MAX_JOGADORES) {
-        return res.status(400).json({
-          erro: `O limite de jogadores vai de ${salas.MIN_LIMITE} a ${salas.MAX_JOGADORES}.`
-        });
-      }
+      const { limite, erro: erroLimite } = lerLimite(req.body);
+      if (erroLimite) return res.status(400).json({ erro: erroLimite });
+
+      // Quem abre a sala também joga, a não ser que escolha só apresentar.
+      const { apresentadorJoga, erro: erroJoga } = lerApresentadorJoga(req.body, true);
+      if (erroJoga) return res.status(400).json({ erro: erroJoga });
+
+      // Conta o acesso só com o pedido conferido: um pedido recusado
+      // (tempo fora da faixa, sala privada sem senha) não abriu sala.
+      if (quiz.publicado) await contarAbertura(quizId);
 
       const codigo = await sortearCodigoLivre({
         quizId,
         quantidade,
         segundos,
         apresentadorId: req.usuarioId,
-        titulo: rows[0].titulo,
+        titulo: quiz.titulo,
         publica,
         senhaHash: senha ? await gerarHash(senha) : null,
-        noCatalogo: publicado,
-        limite
+        noCatalogo: quiz.publicado,
+        limite,
+        disponiveis: quiz.perguntas,
+        apresentadorJoga
       });
 
       res.status(201).json({
         sala: {
           codigo,
-          titulo: rows[0].titulo,
+          titulo: quiz.titulo,
+          quizId,
+          noCatalogo: quiz.publicado,
           publica,
           temSenha: Boolean(senha),
           limite,
+          quantidade,
+          disponiveis: quiz.perguntas,
           // Quantas vão de fato para a partida, não quantas o quiz tem.
-          perguntas: quantidade ?? rows[0].perguntas,
+          perguntas: quantidade ?? quiz.perguntas,
           segundos,
+          apresentadorJoga,
           fase: "aguardando"
         }
       });
@@ -345,13 +304,232 @@ router.post(
 );
 
 /**
- * Sorteia um código e tenta criar; se já existir, sorteia outro.
+ * PATCH /api/salas/:codigo
+ * body: { quiz_id?, quantidade?, segundos?, apresentador_joga?, publica?, senha?, limite? }
  *
- * É o mesmo padrão do código curto do atalho, e pelo mesmo
- * motivo: não existe "checar antes se está livre", porque entre a
- * checagem e a criação cabe outra requisição. Quem decide é a
- * operação atômica do Redis (HSETNX), e nós tratamos a derrota.
+ * Quem apresenta muda a sala sem fechar e abrir outra — e sem a turma
+ * inteira ter de digitar um código novo: o quiz e a partida montada
+ * (quantidade, segundos), se ele também joga, quem pode entrar
+ * (publica, senha) e quantos cabem (limite).
+ *
+ * Só entre uma partida e outra. Com a partida andando, quem apresenta
+ * não mexe em nada — no máximo bane alguém, pelo WebSocket.
+ *
+ * Trocar o quiz sem dizer quantidade e segundos volta ao padrão
+ * (todas, cada uma com o seu tempo): os números do quiz anterior não
+ * servem para o novo. O limite e o acesso valem para quem CHEGA:
+ * ninguém que já está na sala é tirado por isso.
+ *
+ * As mesmas regras de abrir a sala: quiz fora do catálogo só em sala
+ * privada, sala privada sempre com senha. Privada que continua
+ * privada mantém a senha se não vier outra.
  */
+router.patch(
+  "/:codigo",
+  exigirLogin,
+  limitar({ nome: "mudar-sala", max: 120, janela: 60 * 60, chave: (req) => req.usuarioId }),
+  async (req, res, next) => {
+    try {
+      const codigo = normalizarCodigo(req.params.codigo);
+      if (!codigo) return res.status(400).json({ erro: "Código inválido" });
+
+      const sala = await salas.ler(codigo);
+      if (!sala) return res.status(404).json({ erro: "Sala não encontrada" });
+      if (sala.apresentadorId !== req.usuarioId) {
+        return res.status(403).json({ erro: "Esta sala não é sua" });
+      }
+
+      if (sala.fase !== "aguardando") {
+        return res.status(409).json({
+          erro: "Com a partida andando, a sala não muda: dá só para banir. O resto muda entre uma partida e outra."
+        });
+      }
+
+      const corpo = req.body ?? {};
+      const veio = (campo) => Object.hasOwn(corpo, campo);
+      const campos = {};
+
+      // ----- O quiz e a partida -----
+      let noCatalogo = sala.noCatalogo;
+
+      if (veio("quiz_id") || veio("quantidade") || veio("segundos")) {
+        const quizId = veio("quiz_id")
+          ? lerInteiro(corpo.quiz_id, { padrao: null, minimo: 1, maximo: 2147483647 })
+          : sala.quizId;
+        if (quizId === null) return res.status(400).json({ erro: "Informe o quiz" });
+
+        const { quiz, status, erro: erroQuiz } = await lerQuizApresentavel(quizId, req.usuarioId);
+        if (erroQuiz) return res.status(status).json({ erro: erroQuiz });
+
+        const trocou = quizId !== sala.quizId;
+        const { quantidade, segundos, erro: erroConfig } = lerConfiguracao(
+          {
+            quantidade: veio("quantidade") ? corpo.quantidade : trocou ? null : sala.quantidade,
+            segundos: veio("segundos") ? corpo.segundos : trocou ? null : sala.segundos
+          },
+          quiz.perguntas
+        );
+        if (erroConfig) return res.status(400).json({ erro: erroConfig });
+
+        Object.assign(campos, {
+          quizId,
+          titulo: quiz.titulo,
+          noCatalogo: quiz.publicado,
+          quantidade,
+          segundos,
+          disponiveis: quiz.perguntas
+        });
+        noCatalogo = quiz.publicado;
+      }
+
+      // ----- Quem apresenta também joga? -----
+      if (veio("apresentador_joga")) {
+        const { apresentadorJoga, erro: erroJoga } = lerApresentadorJoga(corpo, sala.apresentadorJoga);
+        if (erroJoga) return res.status(400).json({ erro: erroJoga });
+        campos.apresentadorJoga = apresentadorJoga;
+      }
+
+      // ----- Quem pode entrar -----
+      let publica = sala.publica;
+
+      if (veio("publica") || veio("senha")) {
+        const querPublica = veio("publica") ? corpo.publica === true : sala.publica;
+        const senhaNova = typeof corpo.senha === "string" ? corpo.senha.trim() : "";
+
+        if (!querPublica && sala.senhaHash && !senhaNova) {
+          // Continua privada, com a senha de antes.
+          publica = false;
+        } else {
+          const lido = lerAcesso({ publica: querPublica, senha: corpo.senha }, noCatalogo);
+          if (lido.erro) return res.status(400).json({ erro: lido.erro });
+          publica = lido.publica;
+          campos.publica = lido.publica;
+          campos.senhaHash = lido.senha ? await gerarHash(lido.senha) : null;
+        }
+      }
+
+      // Trocar para um quiz fora do catálogo numa sala pública: pelo
+      // lobby passaria um título que a moderação não viu.
+      if (publica && !noCatalogo) {
+        return res.status(400).json({
+          erro: "Este quiz não está no catálogo, então a sala precisa ser privada, com senha."
+        });
+      }
+
+      // ----- Quantos cabem -----
+      if (veio("limite")) {
+        const { limite, erro: erroLimite } = lerLimite(corpo);
+        if (erroLimite) return res.status(400).json({ erro: erroLimite });
+        campos.limite = limite;
+      }
+
+      // Cada quiz conta um acesso por sala: trocar de um para outro e
+      // voltar não infla o "mais acessados".
+      if (campos.quizId && noCatalogo && (await salas.anotarQuizApresentado(codigo, campos.quizId))) {
+        await contarAbertura(campos.quizId);
+      }
+
+      await salas.atualizar(codigo, campos);
+      if ("apresentadorJoga" in campos && campos.apresentadorJoga !== sala.apresentadorJoga) {
+        await sincronizarApresentador(codigo);
+      }
+      await anunciarMudancaNaSala(codigo);
+
+      // O mesmo resumo que a sala recebeu em "sala-atualizada".
+      res.json({ sala: resumoDaSala(await salas.ler(codigo)) });
+    } catch (erro) {
+      next(erro);
+    }
+  }
+);
+
+/**
+ * O quiz pode ir para uma sala desta pessoa? Devolve { quiz } com
+ * { titulo, publicado, perguntas } ou { status, erro }.
+ *
+ * Publicado, qualquer um apresenta. Rascunho, só o dono — numa sala
+ * privada, para quem tiver o código. É o jeito de testar com os
+ * amigos antes de pedir aprovação; e quem entra pelo código escolheu
+ * entrar. A partida só não vale ranking (ver gravarResultados).
+ */
+async function lerQuizApresentavel(quizId, usuarioId) {
+  const { rows } = await pool.query(
+    `SELECT q.id, q.titulo, q.situacao, q.usuario_id,
+            (SELECT COUNT(*) FROM perguntas p
+              WHERE p.quiz_id = q.id AND p.ativa)::int AS perguntas
+       FROM quizzes q
+      WHERE q.id = $1`,
+    [quizId]
+  );
+
+  const publicado = rows[0]?.situacao === "publicado";
+
+  if (rows.length === 0 || (!publicado && rows[0].usuario_id !== usuarioId)) {
+    return { status: 404, erro: "Quiz não encontrado" };
+  }
+
+  // Salvar já exige o mínimo, mas quiz antigo (de antes da
+  // regra) pode estar abaixo dele. Barrar aqui é mais gentil
+  // do que deixar 20 pessoas entrarem numa partida curta — e
+  // mantém o ranking justo, que soma pontos por pergunta.
+  if (rows[0].perguntas < MIN_PERGUNTAS) {
+    return {
+      status: 400,
+      erro: `Este quiz tem ${rows[0].perguntas} pergunta(s) ativa(s); são precisas pelo menos ${MIN_PERGUNTAS}`
+    };
+  }
+
+  return { quiz: { titulo: rows[0].titulo, publicado, perguntas: rows[0].perguntas } };
+}
+
+/**
+ * Abrir uma sala é o evento que mede popularidade aqui.
+ * Não conta quantos jogaram — isso exige histórico, que é
+ * a fase 5 —, conta quantas vezes alguém decidiu
+ * apresentar este quiz. É o dado honesto disponível hoje.
+ *
+ * UPDATE direto, sem ler antes: incrementar lendo e
+ * escrevendo perderia contagem quando duas salas do mesmo
+ * quiz fossem abertas ao mesmo tempo.
+ * Duas escritas, cada uma com o seu papel: a linha em
+ * `aberturas` guarda QUANDO (e é o que permite cortar por
+ * semana ou por dia); o contador em `quizzes` guarda o
+ * total, que aparece em toda listagem e seria caro de
+ * somar a cada carregamento.
+ *
+ * Só quiz publicado conta acesso (quem chama confere). Senão,
+ * abrir cem salas vazias do próprio rascunho seria o jeito de ele
+ * estrear no catálogo já em "mais acessados".
+ */
+async function contarAbertura(quizId) {
+  await pool.query(
+    `WITH registro AS (
+       INSERT INTO aberturas (quiz_id) VALUES ($1)
+     )
+     UPDATE quizzes SET partidas = partidas + 1 WHERE id = $1`,
+    [quizId]
+  );
+}
+
+/** Quem apresenta também joga? { apresentadorJoga } ou { erro }; sem o campo, `padrao`. */
+function lerApresentadorJoga(corpo, padrao) {
+  const valor = corpo?.apresentador_joga;
+  if (valor === undefined || valor === null) return { apresentadorJoga: padrao };
+  if (typeof valor !== "boolean") return { erro: "apresentador_joga é verdadeiro ou falso." };
+  return { apresentadorJoga: valor };
+}
+
+/** Quantas pessoas cabem: { limite } ou { erro }. Em branco, o máximo do site. */
+function lerLimite(corpo) {
+  const vazio = [undefined, null, ""].includes(corpo?.limite);
+  const limite = vazio ? salas.MAX_JOGADORES : Number(corpo.limite);
+
+  if (!Number.isInteger(limite) || limite < salas.MIN_LIMITE || limite > salas.MAX_JOGADORES) {
+    return { erro: `O limite de jogadores vai de ${salas.MIN_LIMITE} a ${salas.MAX_JOGADORES}.` };
+  }
+  return { limite };
+}
+
 /**
  * Lê e confere quantas perguntas e quantos segundos o apresentador
  * escolheu. `disponiveis` é quantas ativas o quiz tem.
@@ -389,7 +567,7 @@ function lerConfiguracao(corpo, disponiveis) {
 /**
  * Quem pode entrar: { publica, senha }.
  *
- * Pública: qualquer um entra, pelo lobby, pelo código ou pelo QR.
+ * Pública: qualquer um entra, pelo lobby ou pelo código.
  * Privada: SEMPRE com senha, por qualquer caminho — o código serve
  * para achar a sala depressa, não para pular a senha.
  *
@@ -430,6 +608,14 @@ function lerAcesso(corpo, publicado) {
 const SENHA_SALA_MIN = 4;
 const SENHA_SALA_MAX = 40;
 
+/**
+ * Sorteia um código e tenta criar; se já existir, sorteia outro.
+ *
+ * É o mesmo padrão do código curto do atalho, e pelo mesmo
+ * motivo: não existe "checar antes se está livre", porque entre a
+ * checagem e a criação cabe outra requisição. Quem decide é a
+ * operação atômica do Redis (HSETNX), e nós tratamos a derrota.
+ */
 async function sortearCodigoLivre(dados, tentativas = 5) {
   for (let i = 0; i < tentativas; i++) {
     const codigo = gerarCodigo();

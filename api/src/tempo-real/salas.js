@@ -50,6 +50,15 @@ const chaveJogadores = (codigo) => `sala:${codigo}:jogadores`;
 // "apelido em uso" pelo próprio fantasma dela.
 const chaveOnline = (codigo) => `sala:${codigo}:online`;
 
+// Quem apresenta tirou da sala: jogadorId -> { apelido, usuarioId }.
+// Separado da lista de jogadores, e não apagado por voltarParaEspera:
+// banido vale até a sala acabar, não só até o fim da partida.
+const chaveBanidos = (codigo) => `sala:${codigo}:banidos`;
+
+// Os quizzes que esta sala já apresentou. Cada um conta UM acesso
+// por sala, por mais que quem apresenta troque de um para o outro.
+const chaveQuizzesApresentados = (codigo) => `sala:${codigo}:quizzes`;
+
 // Quantas pessoas cabem numa sala. Limite existe para o broadcast
 // não virar um problema: cada resposta recebida gera uma mensagem
 // para todo mundo, então o custo cresce com o quadrado do número
@@ -66,7 +75,8 @@ export const MIN_LIMITE = 2;
  */
 export async function criar(codigo, {
   quizId, apresentadorId, titulo, quantidade = null, segundos = null,
-  publica = false, senhaHash = null, noCatalogo = false, limite = MAX_JOGADORES
+  publica = false, senhaHash = null, noCatalogo = false, limite = MAX_JOGADORES,
+  disponiveis = null, apresentadorJoga = false
 }) {
   // HSETNX grava só se a chave ainda não tiver aquele campo, numa
   // operação atômica. É o mesmo raciocínio do UNIQUE do banco:
@@ -80,6 +90,10 @@ export async function criar(codigo, {
 
   await redis
     .multi()
+    // O quiz de abertura já contou um acesso (ver rotas/salas.js):
+    // trocar de volta para ele nesta sala não conta outro.
+    .sadd(chaveQuizzesApresentados(codigo), String(quizId))
+    .expire(chaveQuizzesApresentados(codigo), VALIDADE_SEGUNDOS)
     .hset(chaveSala(codigo), {
       apresentador_id: String(apresentadorId),
       titulo,
@@ -90,9 +104,12 @@ export async function criar(codigo, {
       // tempo" — o jeito de antes.
       quantidade: quantidade === null ? "" : String(quantidade),
       segundos: segundos === null ? "" : String(segundos),
+      // Quantas perguntas ativas o quiz tinha ao entrar na sala: o
+      // telão mostra "10 de 30" e não deixa pedir mais do que há.
+      disponiveis: disponiveis === null ? "" : String(disponiveis),
       // Quem pode entrar pelo lobby. Pública: qualquer um, com um
-      // clique. Privada: com a senha, se houver; sem senha, só quem
-      // tiver o código ou o QR. A senha mora aqui só como hash.
+      // clique. Privada: com a senha, pelo lobby ou pelo código. A
+      // senha mora aqui só como hash.
       publica: publica ? "1" : "0",
       senha_hash: senhaHash ?? "",
       // O lobby só mostra o título de quiz que passou pela moderação.
@@ -102,7 +119,12 @@ export async function criar(codigo, {
       // para a espera e pode jogar de novo (ver voltarParaEspera).
       rodada: "1",
       // Quantas pessoas cabem: o lobby mostra "3/10" e "Cheia".
-      limite: String(limite)
+      limite: String(limite),
+      // Quem apresenta também joga (o padrão de quem abre pelo site):
+      // entra na lista com este id e responde pelo telão. Desligado, só
+      // conduz. O id existe sempre, para ligar depois sem trocar de lugar.
+      apresentador_joga: apresentadorJoga ? "1" : "0",
+      jogador_apresentador: randomUUID()
     })
     .expire(chaveSala(codigo), VALIDADE_SEGUNDOS)
     .hset(CHAVE_LOBBY, idLobby, codigo)
@@ -128,6 +150,7 @@ export async function ler(codigo) {
     criadaEm: dados.criada_em,
     quantidade: dados.quantidade ? Number(dados.quantidade) : null,
     segundos: dados.segundos ? Number(dados.segundos) : null,
+    disponiveis: dados.disponiveis ? Number(dados.disponiveis) : null,
     apresentadorAusenteDesde: dados.apresentador_ausente_desde ?? null,
     publica: dados.publica === "1",
     senhaHash: dados.senha_hash || null,
@@ -137,8 +160,44 @@ export async function ler(codigo) {
     indice: dados.indice === undefined ? null : Number(dados.indice),
     rodada: Number(dados.rodada ?? 1),
     limite: Number(dados.limite ?? MAX_JOGADORES),
+    apresentadorJoga: dados.apresentador_joga === "1",
+    jogadorDoApresentador: dados.jogador_apresentador ?? null,
     ultimaPartida: dados.ultima_partida ?? null
   };
+}
+
+/**
+ * Muda a sala sem fechar e abrir outra: o quiz, a partida montada,
+ * quem pode entrar e quantos cabem. Só os campos presentes mudam.
+ * Quem confere se pode é a rota (ver PATCH em rotas/salas.js).
+ */
+export async function atualizar(codigo, campos) {
+  const hash = {};
+  if ("quizId" in campos) hash.quiz_id = String(campos.quizId);
+  if ("titulo" in campos) hash.titulo = campos.titulo;
+  if ("noCatalogo" in campos) hash.no_catalogo = campos.noCatalogo ? "1" : "0";
+  if ("quantidade" in campos) hash.quantidade = campos.quantidade === null ? "" : String(campos.quantidade);
+  if ("segundos" in campos) hash.segundos = campos.segundos === null ? "" : String(campos.segundos);
+  if ("disponiveis" in campos) hash.disponiveis = String(campos.disponiveis);
+  if ("publica" in campos) hash.publica = campos.publica ? "1" : "0";
+  if ("senhaHash" in campos) hash.senha_hash = campos.senhaHash ?? "";
+  if ("limite" in campos) hash.limite = String(campos.limite);
+  if ("apresentadorJoga" in campos) hash.apresentador_joga = campos.apresentadorJoga ? "1" : "0";
+
+  if (Object.keys(hash).length > 0) await redis.hset(chaveSala(codigo), hash);
+}
+
+/**
+ * Anota que esta sala apresentou este quiz. Devolve true na primeira
+ * vez: é quando o acesso conta.
+ */
+export async function anotarQuizApresentado(codigo, quizId) {
+  const [[, novo]] = await redis
+    .multi()
+    .sadd(chaveQuizzesApresentados(codigo), String(quizId))
+    .expire(chaveQuizzesApresentados(codigo), VALIDADE_SEGUNDOS)
+    .exec();
+  return novo === 1;
 }
 
 /**
@@ -226,6 +285,31 @@ export async function entrar(codigo, { jogadorId, apelido }) {
 }
 
 /**
+ * O id com que quem apresenta joga nesta sala. Sala aberta antes de
+ * existir o campo ganha um agora (HSETNX: duas conexões ao mesmo tempo
+ * ficam com o mesmo).
+ */
+export async function jogadorDoApresentador(codigo) {
+  await redis.hsetnx(chaveSala(codigo), "jogador_apresentador", randomUUID());
+  return redis.hget(chaveSala(codigo), "jogador_apresentador");
+}
+
+/**
+ * Põe quem apresenta na lista de quem joga. Sem as travas de entrar():
+ * a sala é dele — cheia ou não, ele cabe —, e o nome já vem livre de
+ * quem chamou.
+ */
+export async function colocarApresentador(codigo, jogadorId, apelido) {
+  await redis
+    .multi()
+    .hset(chaveJogadores(codigo), jogadorId, apelido)
+    .expire(chaveJogadores(codigo), VALIDADE_SEGUNDOS)
+    .hset(chaveOnline(codigo), jogadorId, "1")
+    .expire(chaveOnline(codigo), VALIDADE_SEGUNDOS)
+    .exec();
+}
+
+/**
  * A conexão caiu, mas a pessoa continua na partida.
  *
  * Na sala de espera, quem fecha a aba some da lista — ninguém
@@ -260,7 +344,68 @@ export async function mudarFase(codigo, fase) {
   await redis.hset(chaveSala(codigo), "fase", fase);
 }
 
-/** Apaga a sala e tudo dela. Usado quando o apresentador encerra. */
+/**
+ * Quem apresenta tira alguém da sala, e de vez: a pessoa sai da lista,
+ * do placar e da pergunta no ar, e não entra de novo nesta sala.
+ *
+ * Como a pessoa é reconhecida na volta (ver estaBanido): com conta,
+ * pela conta. Sem conta, pelo id da aba e pelo apelido — é o que há.
+ * Quem fizer questão volta com outro apelido numa aba nova; para isso
+ * existe a sala privada, com uma senha que quem apresenta pode trocar.
+ */
+export async function banir(codigo, jogadorId, { apelido, usuarioId = null }) {
+  const indice = await redis.hget(chaveSala(codigo), "indice");
+
+  const lote = redis
+    .multi()
+    .hset(chaveBanidos(codigo), jogadorId, JSON.stringify({ apelido, usuarioId }))
+    .expire(chaveBanidos(codigo), VALIDADE_SEGUNDOS)
+    .hdel(chaveJogadores(codigo), jogadorId)
+    .hdel(chaveOnline(codigo), jogadorId)
+    .hdel(chavePontos(codigo), jogadorId)
+    .hdel(chaveSequencias(codigo), jogadorId)
+    .hdel(chaveContas(codigo), jogadorId)
+    .hdel(chaveEspectadores(codigo), jogadorId);
+
+  // A resposta dela à pergunta no ar sai junto: não conta em "quantos
+  // responderam" nem na distribuição que o telão vai mostrar.
+  if (indice !== null) lote.hdel(chaveRespostas(codigo, indice), jogadorId);
+
+  await lote.exec();
+}
+
+/** Desfaz um banimento. Devolve false se a pessoa não estava banida. */
+export async function desbanir(codigo, jogadorId) {
+  return (await redis.hdel(chaveBanidos(codigo), jogadorId)) === 1;
+}
+
+/** Os banidos desta sala, em ordem alfabética: [{ id, apelido, usuarioId }]. */
+export async function listarBanidos(codigo) {
+  const bruto = await redis.hgetall(chaveBanidos(codigo));
+  return Object.entries(bruto)
+    .map(([id, valor]) => ({ id, ...JSON.parse(valor) }))
+    .sort((a, b) => a.apelido.localeCompare(b.apelido, "pt-BR"));
+}
+
+/**
+ * Quem está chegando foi banido? `jogadorId` é o que a aba mandou (a
+ * retomada), `usuarioId` a conta do cookie e `apelido` o digitado por
+ * quem entra sem conta.
+ */
+export async function estaBanido(codigo, { jogadorId = null, usuarioId = null, apelido = null }) {
+  const nome = apelido?.toLowerCase();
+
+  return (await listarBanidos(codigo)).some(
+    (banido) =>
+      (jogadorId && banido.id === jogadorId) ||
+      (usuarioId && banido.usuarioId === usuarioId) ||
+      // O apelido só barra quem também vem sem conta: o nome de uma
+      // conta não é escolha da pessoa, e ela pode ter o mesmo nome
+      // de quem foi banido sem ter nada com isso.
+      (!usuarioId && !banido.usuarioId && nome && banido.apelido.toLowerCase() === nome)
+  );
+}
+
 /**
  * Depois do fim, a sala volta para a espera: o placar zera, as
  * perguntas saem, e quem apresenta pode começar outra partida com
@@ -289,6 +434,7 @@ export async function voltarParaEspera(codigo) {
   await lote.exec();
 }
 
+/** Apaga a sala e tudo dela. Usado quando o apresentador some de vez. */
 export async function encerrar(codigo) {
   const idLobby = await redis.hget(chaveSala(codigo), "lobby_id");
   if (idLobby) await redis.hdel(CHAVE_LOBBY, idLobby);
@@ -297,7 +443,9 @@ export async function encerrar(codigo) {
     chaveSala(codigo),
     chaveJogadores(codigo),
     chaveOnline(codigo),
-    chaveContas(codigo)
+    chaveContas(codigo),
+    chaveBanidos(codigo),
+    chaveQuizzesApresentados(codigo)
   );
 }
 
@@ -425,8 +573,8 @@ export async function registrarResposta(codigo, indice, jogadorId, resposta) {
  * Reserva o direito de fechar a pergunta. Só o primeiro ganha.
  *
  * Fechar uma pergunta soma os pontos, e ela pode ser fechada por
- * três caminhos ao mesmo tempo: o cronômetro, o apresentador
- * clicando em "próxima" e a última resposta chegando. Com duas
+ * dois caminhos ao mesmo tempo: o cronômetro e a folga depois da
+ * última resposta (ver partida.fecharEmBreve). Com duas
  * pessoas respondendo no mesmo instante, as DUAS viam "todo mundo
  * respondeu" e as duas fechavam — e quem acertou ganhava os
  * pontos em dobro.

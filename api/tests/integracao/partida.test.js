@@ -14,9 +14,10 @@ import assert from "node:assert/strict";
 import { prepararBanco, limpar, encerrarConexoes } from "../ajuda/banco.js";
 import { subirServidor } from "../ajuda/servidor.js";
 import { pool } from "../../db/pool.js";
+import { redis } from "../../src/redis.js";
 import { conectar } from "../ajuda/cliente-ws.js";
 import { MIN_PERGUNTAS } from "../../src/util/validacao.js";
-import { esquecerCronometro } from "../../src/tempo-real/partida.js";
+import { esquecerCronometro, FOLGA_TODOS_RESPONDERAM_MS } from "../../src/tempo-real/partida.js";
 
 let servidor;
 let cliente;
@@ -94,7 +95,7 @@ function enchimento(quantas) {
  * Tempo curto (10 segundos, o mínimo que o banco aceita) para o
  * teste do tempo esgotado não demorar meio minuto.
  */
-async function prepararPartida({ publicar = true, total = TOTAL, config = {} } = {}) {
+async function prepararPartida({ publicar = true, total = TOTAL, config = {}, joga = false } = {}) {
   const { dados: criado } = await cliente.post("/api/quizzes", {
     titulo: "Geografia",
     perguntas: [
@@ -128,15 +129,19 @@ async function prepararPartida({ publicar = true, total = TOTAL, config = {} } =
 
   // Rascunho só abre sala privada, e sala privada sempre tem senha.
   const acesso = publicar ? {} : { senha: SENHA_RASCUNHO };
-  const { dados } = await cliente.post("/api/salas", { quiz_id: criado.quiz.id, ...acesso, ...config });
+  // Quem abre a sala joga por padrão. Os testes daqui contam quem
+  // responde, quem está na lista e o placar sem quem apresenta: pedem
+  // "só apresentar". `joga: true` não manda o campo — vale o padrão.
+  const papel = joga ? {} : { apresentador_joga: false };
+  const { dados } = await cliente.post("/api/salas", { quiz_id: criado.quiz.id, ...acesso, ...papel, ...config });
   salas.push(dados.sala.codigo);
   const cookie = cliente.cookieAtual;
 
   const host = await abrir({ cookie });
   host.enviar({ tipo: "apresentar", codigo: dados.sala.codigo });
-  await host.esperar("bem-vindo");
+  const bemVindo = await host.esperar("bem-vindo");
 
-  return { codigo: dados.sala.codigo, host, cookie };
+  return { codigo: dados.sala.codigo, host, cookie, quizId: criado.quiz.id, bemVindo };
 }
 
 async function entrarJogador(codigo, apelido) {
@@ -278,8 +283,42 @@ describe("responder", () => {
 
     ana.enviar({ tipo: "responder", alternativaId: pergunta.alternativas[0].id });
 
+    // As telas ficam sabendo que fecha logo (a folga, em segundos)...
+    const aviso = await host.esperar("respondeu");
+    assert.equal(aviso.fechaEm, Math.ceil(FOLGA_TODOS_RESPONDERAM_MS / 1000));
+
+    // ...e fecha mesmo, bem antes dos 20 segundos da pergunta.
     const resultado = await host.esperar("resultado");
     assert.equal(resultado.indice, 0);
+  });
+
+  it("quem responde por último ainda pode trocar na folga antes de fechar", async () => {
+    // Antes, a última resposta fechava a pergunta no clique: quem
+    // respondia por último nunca conseguia trocar.
+    const { codigo, host } = await prepararPartida();
+    const ana = await entrarJogador(codigo, "Ana");
+    const bruno = await entrarJogador(codigo, "Bruno");
+
+    host.enviar({ tipo: "comecar" });
+    const pergunta = await ana.esperar("pergunta");
+    await bruno.esperar("pergunta");
+    const certa = pergunta.alternativas.find((a) => a.texto === "Brasília");
+    const errada = pergunta.alternativas.find((a) => a.texto === "Recife");
+
+    ana.enviar({ tipo: "responder", alternativaId: certa.id });
+    assert.equal((await host.esperar("respondeu")).fechaEm, undefined, "falta o Bruno: não fecha");
+
+    bruno.enviar({ tipo: "responder", alternativaId: errada.id });
+    assert.equal((await bruno.esperar("resposta-recebida")).alternativaId, errada.id);
+    assert.ok((await host.esperar("respondeu")).fechaEm > 0, "todos responderam: fecha logo");
+
+    // Ainda dentro da folga, o Bruno muda de ideia — e vale.
+    bruno.enviar({ tipo: "responder", alternativaId: certa.id });
+    assert.equal((await bruno.esperar("resposta-recebida")).alternativaId, certa.id);
+
+    const doBruno = await bruno.esperar("sua-resposta");
+    assert.equal(doBruno.acertou, true);
+    assert.equal(doBruno.alternativaId, certa.id);
   });
 });
 
@@ -688,7 +727,7 @@ describe("partida com quantidade e tempo escolhidos", () => {
 
 /** Abre outra sala para um quiz que já existe (e já foi publicado). */
 async function abrirSalaDe(quizId) {
-  const { dados } = await cliente.post("/api/salas", { quiz_id: quizId });
+  const { dados } = await cliente.post("/api/salas", { quiz_id: quizId, apresentador_joga: false });
   salas.push(dados.sala.codigo);
   const host = await abrir({ cookie: cliente.cookieAtual });
   host.enviar({ tipo: "apresentar", codigo: dados.sala.codigo });
@@ -1019,78 +1058,70 @@ describe("voltar à sala com a partida andando", () => {
 });
 
 // ============================================================
-// Encerrar a partida antes da última pergunta
+// Com a partida andando, quem apresenta só bane
+//
+// Os pontos dependem do tempo de cada um. Quem apresenta — que às
+// vezes também joga — não fecha a pergunta antes, não encerra a
+// partida (nem quando está na frente) e não mexe na sala: a pergunta
+// fecha sozinha, e "próxima" só vale depois do resultado.
 // ============================================================
 
-describe("encerrar a partida antes do fim", () => {
-  it("no meio da pergunta: vai ao pódio com o placar de antes, e a pergunta no ar não conta", async () => {
+describe("com a partida andando, quem apresenta só bane", () => {
+  it("não fecha a pergunta no ar, e não há como encerrar a partida", async () => {
     const { codigo, host } = await prepararPartida();
     const ana = await entrarJogador(codigo, "Ana");
-    const bia = await entrarJogador(codigo, "Bia");
 
-    // Pergunta 1 inteira: as duas pontuam.
     host.enviar({ tipo: "comecar" });
-    for (const jogadora of [ana, bia]) {
-      const p = await jogadora.esperar("pergunta");
-      jogadora.enviar({ tipo: "responder", alternativaId: p.alternativas.find((a) => a.texto === "Brasília").id });
+    const pergunta = await ana.esperar("pergunta");
+
+    // "Próxima" com a pergunta no ar: recusada, sem derrubar o telão.
+    host.enviar({ tipo: "proxima" });
+    assert.equal((await host.esperar("erro")).codigo, "pergunta-no-ar");
+    await assert.rejects(ana.esperar("resultado", 300), "a pergunta continua no ar");
+
+    // Ela fecha quando todo mundo responde; aí, sim, dá para avançar.
+    ana.enviar({ tipo: "responder", alternativaId: pergunta.alternativas[0].id });
+    await host.esperar("resultado");
+    host.enviar({ tipo: "proxima" });
+    assert.equal((await ana.esperar("pergunta")).indice, 1);
+
+    // Encerrar a partida não existe mais.
+    host.enviar({ tipo: "encerrar-partida" });
+    assert.equal((await host.esperar("erro")).codigo, "tipo-desconhecido");
+  });
+
+  it("a sala não muda: nem o quiz, nem o limite, nem quem entra", async () => {
+    const { codigo, host } = await prepararPartida();
+    const ana = await entrarJogador(codigo, "Ana");
+
+    host.enviar({ tipo: "comecar" });
+    await ana.esperar("pergunta");
+
+    for (const mudanca of [{ limite: 5 }, { publica: false, senha: "nova-senha" }, { segundos: 30 }]) {
+      const { status } = await cliente.patch(`/api/salas/${codigo}`, mudanca);
+      assert.equal(status, 409, JSON.stringify(mudanca));
     }
-    const depoisDaPrimeira = await host.esperar("resultado");
-
-    // Pergunta 2 no ar; só a Ana responde (certo) antes de encerrar.
-    host.enviar({ tipo: "proxima" });
-    const segunda = await ana.esperar("pergunta");
-    await bia.esperar("pergunta");
-    ana.enviar({ tipo: "responder", alternativaId: segunda.alternativas.find((a) => a.texto === "Amazonas").id });
-    await ana.esperar("resposta-recebida");
-
-    host.enviar({ tipo: "encerrar-partida" });
-
-    const fim = await host.esperar("fim");
-    await ana.esperar("fim");
-    await bia.esperar("fim");
-    assert.deepEqual(fim.placar, depoisDaPrimeira.placar);
-
-    // Gravado como qualquer fim: vale ranking e libera a avaliação.
-    const { rows } = await pool.query(
-      "SELECT apelido, pontos FROM resultados WHERE sala = $1 ORDER BY posicao", [codigo]
-    );
-    assert.deepEqual(rows, fim.placar.map((p) => ({ apelido: p.apelido, pontos: p.pontos })));
-    ana.enviar({ tipo: "avaliar", nota: 4 });
-    await ana.esperar("avaliacao-recebida");
-
-    // Depois do fim, nada reabre: nem resposta atrasada, nem "próxima".
-    // A sala voltou para a espera — a próxima partida começa do zero.
-    bia.enviar({ tipo: "responder", alternativaId: segunda.alternativas[0].id });
-    assert.equal((await bia.esperar("erro")).codigo, "nao-ha-pergunta-aberta");
-    host.enviar({ tipo: "proxima" });
-    assert.equal((await host.esperar("erro")).codigo, "nao-comecou");
-    await assert.rejects(ana.esperar("pergunta", 300));
   });
 
-  it("no resultado: termina com o placar daquela pergunta", async () => {
-    const { codigo, host } = await prepararPartida();
+  it("o servidor religa o cronômetro perdido quando alguém volta à sala", async () => {
+    const { codigo, host, cookie } = await prepararPartida();
     const ana = await entrarJogador(codigo, "Ana");
 
     host.enviar({ tipo: "comecar" });
-    const p = await ana.esperar("pergunta");
-    ana.enviar({ tipo: "responder", alternativaId: p.alternativas.find((a) => a.texto === "Brasília").id });
-    const resultado = await host.esperar("resultado");
+    await ana.esperar("pergunta");
 
-    host.enviar({ tipo: "encerrar-partida" });
-    const fim = await ana.esperar("fim");
-    assert.deepEqual(fim.placar, resultado.placar);
-    assert.ok(fim.placar[0].pontos > 0);
-  });
+    // Como num restart do servidor: o cronômetro do processo some, e o
+    // tempo da pergunta passa sem ninguém para fechá-la.
+    esquecerCronometro(codigo);
+    await redis.hset(`sala:${codigo}`, "inicio_ms", String(Date.now() - 60_000));
+    await assert.rejects(ana.esperar("resultado", 300));
 
-  it("só o apresentador encerra, e só com a partida andando", async () => {
-    const { codigo, host } = await prepararPartida();
-    const ana = await entrarJogador(codigo, "Ana");
-
-    host.enviar({ tipo: "encerrar-partida" });
-    assert.equal((await host.esperar("erro")).codigo, "nao-comecou");
-
-    ana.enviar({ tipo: "encerrar-partida" });
-    assert.equal((await ana.esperar("erro")).codigo, "nao-autorizado");
+    // Quem apresenta reconecta (a tela faz isso sozinha): a pergunta fecha.
+    await host.fechar();
+    const voltou = await abrir({ cookie });
+    voltou.enviar({ tipo: "apresentar", codigo });
+    await voltou.esperar("bem-vindo");
+    assert.equal((await ana.esperar("resultado")).indice, 0);
   });
 });
 
@@ -1216,5 +1247,414 @@ describe("quem chega com a partida andando", () => {
     const segunda = await caio.esperar("pergunta");
     caio.enviar({ tipo: "responder", alternativaId: segunda.alternativas[0].id });
     await caio.esperar("resposta-recebida");
+  });
+});
+
+// ============================================================
+// Quem apresenta manda na sala
+//
+// Banir é WebSocket, como os outros comandos da partida, e vale na
+// hora. Configurar (o quiz, quem entra, quantos cabem) é
+// PATCH /api/salas/:codigo — e não troca o código: quem está na sala
+// fica nela.
+// ============================================================
+
+/** Um quiz do apresentador, com `total` perguntas "Título 1", "Título 2"... */
+async function criarQuiz(titulo, { total = TOTAL, publicar = true } = {}) {
+  const { dados } = await cliente.post("/api/quizzes", {
+    titulo,
+    perguntas: Array.from({ length: total }, (_, i) => ({
+      enunciado: `${titulo} ${i + 1}`,
+      segundos: 20,
+      alternativas: [
+        { texto: "Certa", correta: true },
+        { texto: "Errada", correta: false }
+      ]
+    }))
+  });
+  if (publicar) await cliente.post(`/api/quizzes/${dados.quiz.id}/publicar`);
+  return dados.quiz.id;
+}
+
+/** O "respondeu" que o telão recebe quando a conta chega a `total`. */
+async function respondeuCom(host, total) {
+  for (;;) {
+    const aviso = await host.esperar("respondeu");
+    if (aviso.total === total) return aviso;
+  }
+}
+
+describe("banir", () => {
+  it("tira da sala na hora, e a pessoa não volta: nem pela aba, nem com o mesmo apelido", async () => {
+    const { codigo, host } = await prepararPartida();
+    const ana = await entrarJogador(codigo, "Ana");
+    await entrarJogador(codigo, "Bia");
+
+    host.enviar({ tipo: "banir", jogadorId: ana.id });
+
+    // A tela dela recebe o motivo, e a conexão fecha como recusa (1008:
+    // a tela não tenta reconectar).
+    const aviso = await ana.esperar("erro");
+    assert.equal(aviso.codigo, "banido");
+    await ana.esperarFechar();
+
+    const { banidos } = await host.esperar("banidos");
+    assert.deepEqual(banidos.map((b) => b.apelido), ["Ana"]);
+    const { dados } = await cliente.get(`/api/salas/${codigo}`);
+    assert.equal(dados.sala.jogadores, 1);
+
+    // Pela retomada, com o id que a aba guardou: recusada.
+    const mesmaAba = await abrir();
+    mesmaAba.enviar({ tipo: "entrar", codigo, apelido: "Ana", jogadorId: ana.id });
+    assert.equal((await mesmaAba.esperar("erro")).codigo, "banido");
+
+    // Aba nova, mesmo apelido (em outra caixa): recusada.
+    const abaNova = await abrir();
+    abaNova.enviar({ tipo: "entrar", codigo, apelido: "ANA" });
+    assert.equal((await abaNova.esperar("erro")).codigo, "banido");
+
+    // Outro apelido, sem conta, entra: é o limite do que dá para
+    // reconhecer sem conta (para mais que isso, sala privada).
+    await entrarJogador(codigo, "Carol");
+  });
+
+  it("com conta, a conta não volta, de nenhum aparelho; o nome dela não barra mais ninguém", async () => {
+    const hostCookie = cliente.cookieAtual;
+    await cliente.post("/api/usuarios", { nome: "Carla", email: "carla@exemplo.com", senha: "uma-senha-boa" });
+    const carlaCookie = cliente.cookieAtual;
+    cliente.definirCookie(hostCookie);
+
+    const { codigo, host } = await prepararPartida();
+    const carla = await abrir({ cookie: carlaCookie });
+    carla.enviar({ tipo: "entrar", codigo, apelido: "qualquer" });
+    const { voce } = await carla.esperar("bem-vindo");
+
+    host.enviar({ tipo: "banir", jogadorId: voce.id });
+    assert.equal((await carla.esperar("erro")).codigo, "banido");
+
+    const outroAparelho = await abrir({ cookie: carlaCookie });
+    outroAparelho.enviar({ tipo: "entrar", codigo, apelido: "outro" });
+    assert.equal((await outroAparelho.esperar("erro")).codigo, "banido");
+
+    // "Carla" sem conta é outra pessoa: o nome de uma conta não é escolha.
+    await entrarJogador(codigo, "Carla");
+  });
+
+  it("no meio da pergunta: a resposta de quem saiu não conta, e com o resto respondido a pergunta fecha", async () => {
+    const { codigo, host } = await prepararPartida();
+    const ana = await entrarJogador(codigo, "Ana");
+    const bia = await entrarJogador(codigo, "Bia");
+    const caio = await entrarJogador(codigo, "Caio");
+
+    host.enviar({ tipo: "comecar" });
+    const pergunta = await ana.esperar("pergunta");
+    await bia.esperar("pergunta");
+    await caio.esperar("pergunta");
+    const brasilia = pergunta.alternativas.find((a) => a.texto === "Brasília").id;
+
+    ana.enviar({ tipo: "responder", alternativaId: brasilia });
+    await ana.esperar("resposta-recebida");
+    bia.enviar({ tipo: "responder", alternativaId: brasilia });
+    await bia.esperar("resposta-recebida");
+
+    // Sai a Ana, que tinha respondido: 1 de 2 (o Caio ainda não).
+    host.enviar({ tipo: "banir", jogadorId: ana.id });
+    const semAna = await respondeuCom(host, 2);
+    assert.equal(semAna.quantos, 1);
+    assert.equal(semAna.fechaEm, undefined);
+
+    // Sai o Caio, que faltava: 1 de 1 — fecha depois da folga.
+    host.enviar({ tipo: "banir", jogadorId: caio.id });
+    const soBia = await respondeuCom(host, 1);
+    assert.equal(soBia.quantos, 1);
+    assert.ok(soBia.fechaEm > 0);
+
+    const resultado = await host.esperar("resultado");
+    const brasiliaNoResultado = resultado.distribuicao.find((d) => d.texto === "Brasília");
+    assert.equal(brasiliaNoResultado.escolhas, 1, "o voto da Ana saiu junto com ela");
+    assert.deepEqual(resultado.placar.map((p) => p.apelido), ["Bia"], "e os dois saíram do placar");
+  });
+
+  it("só quem apresenta bane; e desfazer deixa a pessoa voltar", async () => {
+    const { codigo, host } = await prepararPartida();
+    const ana = await entrarJogador(codigo, "Ana");
+    const bia = await entrarJogador(codigo, "Bia");
+
+    bia.enviar({ tipo: "banir", jogadorId: ana.id });
+    assert.equal((await bia.esperar("erro")).codigo, "nao-autorizado");
+
+    host.enviar({ tipo: "banir", jogadorId: ana.id });
+    await host.esperar("banidos");
+
+    host.enviar({ tipo: "desbanir", jogadorId: ana.id });
+    const { banidos } = await host.esperar("banidos");
+    assert.deepEqual(banidos, []);
+
+    await entrarJogador(codigo, "Ana");
+  });
+
+  it("quem apresenta recebe os banidos ao reassumir a sala", async () => {
+    const { codigo, host, cookie } = await prepararPartida();
+    const ana = await entrarJogador(codigo, "Ana");
+
+    host.enviar({ tipo: "banir", jogadorId: ana.id });
+    await host.esperar("banidos");
+    await host.fechar();
+
+    const voltou = await abrir({ cookie });
+    voltou.enviar({ tipo: "apresentar", codigo });
+    const bemVindo = await voltou.esperar("bem-vindo");
+    assert.deepEqual(bemVindo.banidos.map((b) => b.apelido), ["Ana"]);
+  });
+});
+
+describe("configurar a sala", () => {
+  it("troca o quiz entre uma partida e outra: o mesmo código, e a próxima partida é do quiz novo", async () => {
+    const { codigo, host, quizId: geografia } = await prepararPartida();
+    const ana = await entrarJogador(codigo, "Ana");
+    const astronomia = await criarQuiz("Astronomia", { total: 12 });
+
+    const { status, dados } = await cliente.patch(`/api/salas/${codigo}`, {
+      quiz_id: astronomia,
+      quantidade: 10,
+      segundos: 15
+    });
+    assert.equal(status, 200);
+    assert.equal(dados.sala.codigo, codigo);
+    assert.equal(dados.sala.titulo, "Astronomia");
+    assert.equal(dados.sala.perguntas, 10);
+    assert.equal(dados.sala.disponiveis, 12);
+
+    // Quem está na sala fica sabendo: o celular troca o título.
+    const { sala } = await ana.esperar("sala-atualizada");
+    assert.equal(sala.titulo, "Astronomia");
+    assert.equal(sala.quizId, astronomia);
+
+    // A partida que começa é do quiz novo, do jeito montado.
+    host.enviar({ tipo: "comecar" });
+    const pergunta = await ana.esperar("pergunta");
+    assert.match(pergunta.enunciado, /^Astronomia \d+$/);
+    assert.equal(pergunta.total, 10);
+    assert.equal(pergunta.segundos, 15);
+
+    // Com a partida andando, o quiz não muda.
+    const andando = await cliente.patch(`/api/salas/${codigo}`, { quiz_id: geografia });
+    assert.equal(andando.status, 409);
+  });
+
+  it("trocar o quiz sem montar a partida volta ao padrão: todas, cada uma com o seu tempo", async () => {
+    const { codigo } = await prepararPartida({ config: { segundos: 30 } });
+    const astronomia = await criarQuiz("Astronomia", { total: 12 });
+
+    const { dados } = await cliente.patch(`/api/salas/${codigo}`, { quiz_id: astronomia });
+    assert.equal(dados.sala.quantidade, null);
+    assert.equal(dados.sala.segundos, null);
+    assert.equal(dados.sala.perguntas, 12);
+
+    // Mais perguntas do que o quiz tem: recusado, e nada muda.
+    const demais = await cliente.patch(`/api/salas/${codigo}`, { quantidade: 13 });
+    assert.equal(demais.status, 400);
+  });
+
+  it("quiz fora do catálogo só entra em sala privada, com senha; o de outra pessoa, nem assim", async () => {
+    const hostCookie = cliente.cookieAtual;
+    const { codigo } = await prepararPartida(); // pública
+    const rascunho = await criarQuiz("Meu rascunho", { publicar: false });
+
+    const publica = await cliente.patch(`/api/salas/${codigo}`, { quiz_id: rascunho });
+    assert.equal(publica.status, 400);
+
+    const privada = await cliente.patch(`/api/salas/${codigo}`, {
+      quiz_id: rascunho,
+      publica: false,
+      senha: "nova-senha"
+    });
+    assert.equal(privada.status, 200);
+    assert.equal(privada.dados.sala.publica, false);
+    assert.equal(privada.dados.sala.temSenha, true);
+
+    // Quem chega agora precisa da senha.
+    const semSenha = await abrir();
+    semSenha.enviar({ tipo: "entrar", codigo, apelido: "Zé" });
+    assert.equal((await semSenha.esperar("erro")).codigo, "senha-necessaria");
+    const comSenha = await abrir();
+    comSenha.enviar({ tipo: "entrar", codigo, apelido: "Zé", senha: "nova-senha" });
+    await comSenha.esperar("bem-vindo");
+
+    // Privada que continua privada fica com a senha de antes.
+    const semMudarSenha = await cliente.patch(`/api/salas/${codigo}`, { publica: false });
+    assert.equal(semMudarSenha.status, 200);
+    assert.equal(semMudarSenha.dados.sala.temSenha, true);
+
+    // Rascunho de outra pessoa não existe para quem apresenta.
+    await cliente.post("/api/usuarios", { nome: "Outra", email: "outra@exemplo.com", senha: "uma-senha-boa" });
+    const alheio = await criarQuiz("Rascunho dela", { publicar: false });
+    cliente.definirCookie(hostCookie);
+    const resposta = await cliente.patch(`/api/salas/${codigo}`, { quiz_id: alheio });
+    assert.equal(resposta.status, 404);
+  });
+
+  it("o limite muda na espera: quem está fica, quem chega encontra a sala cheia", async () => {
+    const { codigo } = await prepararPartida();
+    await entrarJogador(codigo, "Ana");
+    await entrarJogador(codigo, "Bia");
+    const caio = await entrarJogador(codigo, "Caio");
+
+    const { status, dados } = await cliente.patch(`/api/salas/${codigo}`, { limite: 2 });
+    assert.equal(status, 200);
+    assert.equal(dados.sala.limite, 2);
+    assert.equal((await caio.esperar("sala-atualizada")).sala.limite, 2);
+
+    const dani = await abrir();
+    dani.enviar({ tipo: "entrar", codigo, apelido: "Dani" });
+    assert.equal((await dani.esperar("erro")).codigo, "sala-cheia");
+
+    const { dados: consulta } = await cliente.get(`/api/salas/${codigo}`);
+    assert.equal(consulta.sala.jogadores, 3, "ninguém foi tirado");
+
+    // Fora da faixa: recusado. Em branco: o máximo do site.
+    assert.equal((await cliente.patch(`/api/salas/${codigo}`, { limite: 1 })).status, 400);
+    const semLimite = await cliente.patch(`/api/salas/${codigo}`, { limite: null });
+    assert.equal(semLimite.dados.sala.limite, 200);
+  });
+
+  it("só quem apresenta muda a sala", async () => {
+    const { codigo } = await prepararPartida();
+
+    await cliente.post("/api/usuarios", { nome: "Outra", email: "outra@exemplo.com", senha: "uma-senha-boa" });
+    assert.equal((await cliente.patch(`/api/salas/${codigo}`, { limite: 5 })).status, 403);
+
+    cliente.esquecerCookie();
+    assert.equal((await cliente.patch(`/api/salas/${codigo}`, { limite: 5 })).status, 401);
+  });
+
+  it("cada quiz conta um acesso por sala, por mais que se troque de um para o outro", async () => {
+    const { codigo, quizId: geografia } = await prepararPartida();
+    const astronomia = await criarQuiz("Astronomia");
+
+    for (const quizId of [astronomia, geografia, astronomia]) {
+      assert.equal((await cliente.patch(`/api/salas/${codigo}`, { quiz_id: quizId })).status, 200);
+    }
+
+    const { rows } = await pool.query(
+      "SELECT id, partidas FROM quizzes WHERE id = ANY($1) ORDER BY id", [[geografia, astronomia]]
+    );
+    assert.deepEqual(rows.map((r) => r.partidas), [1, 1]);
+  });
+});
+
+// ============================================================
+// Quem apresenta também joga
+//
+// O padrão de quem abre a sala: entra na lista com o nome da conta,
+// responde pelo telão (a mesma conexão de apresentar) e vai ao pódio.
+// "Só apresentar" é a opção — e muda entre uma partida e outra.
+// ============================================================
+
+/** A lista que `conexao` recebe quando ela chegar a `n` pessoas. */
+async function listaCom(conexao, n) {
+  for (;;) {
+    const { jogadores } = await conexao.esperar("jogadores");
+    if (jogadores.length === n) return jogadores;
+  }
+}
+
+describe("quem apresenta também joga", () => {
+  it("por padrão: entra na lista, responde pelo telão, vai ao pódio e conta no ranking", async () => {
+    // O quiz é de outra pessoa: senão a trava "o autor não pontua no
+    // próprio quiz" tiraria do ranking quem apresenta.
+    const hostCookie = cliente.cookieAtual;
+    await cliente.post("/api/usuarios", { nome: "Autora", email: "autora@exemplo.com", senha: "uma-senha-boa" });
+    const quizId = await criarQuiz("Capitais");
+    cliente.definirCookie(hostCookie);
+
+    const { dados } = await cliente.post("/api/salas", { quiz_id: quizId });
+    assert.equal(dados.sala.apresentadorJoga, true);
+    const codigo = dados.sala.codigo;
+    salas.push(codigo);
+
+    const host = await abrir({ cookie: hostCookie });
+    host.enviar({ tipo: "apresentar", codigo });
+    const bemVindo = await host.esperar("bem-vindo");
+    assert.equal(bemVindo.sala.apresentadorJoga, true);
+    assert.ok(bemVindo.voce.id);
+
+    const ana = await entrarJogador(codigo, "Ana");
+    const lista = await listaCom(host, 2);
+    assert.deepEqual(lista.map((j) => j.apelido), ["Ana", "Apresentador"]);
+    assert.ok(lista.find((j) => j.apelido === "Apresentador").usuarioId, "com o rosto da conta");
+
+    // A partida inteira: ele acerta pelo telão, a Ana erra.
+    for (let i = 0; i < TOTAL; i++) {
+      host.enviar(i === 0 ? { tipo: "comecar" } : { tipo: "proxima" });
+      const pergunta = await host.esperar("pergunta");
+      await ana.esperar("pergunta");
+      const certa = pergunta.alternativas.find((a) => a.texto === "Certa").id;
+      const errada = pergunta.alternativas.find((a) => a.texto === "Errada").id;
+
+      host.enviar({ tipo: "responder", alternativaId: certa });
+      assert.equal((await host.esperar("resposta-recebida")).alternativaId, certa);
+      ana.enviar({ tipo: "responder", alternativaId: errada });
+
+      // Os dois responderam: a pergunta fecha, e o telão recebe o veredito dele.
+      assert.equal((await host.esperar("sua-resposta")).acertou, true);
+      await host.esperar("resultado");
+    }
+
+    host.enviar({ tipo: "proxima" });
+    const fim = await host.esperar("fim");
+    assert.deepEqual(fim.placar.map((p) => p.apelido), ["Apresentador", "Ana"]);
+
+    // Como ele não controla o tempo de ninguém (não fecha pergunta nem
+    // encerra partida), joga como os outros: a partida soma no ranking.
+    const { rows } = await pool.query(
+      `SELECT apelido, usuario_id IS NOT NULL AS com_conta, vale_ranking
+         FROM resultados WHERE sala = $1 ORDER BY posicao`,
+      [codigo]
+    );
+    assert.deepEqual(rows, [
+      { apelido: "Apresentador", com_conta: true, vale_ranking: true },
+      { apelido: "Ana", com_conta: false, vale_ranking: true }
+    ]);
+  });
+
+  it("não se bane, e não entra de novo como jogador por outra aba", async () => {
+    const { codigo, host, cookie, bemVindo } = await prepararPartida({ joga: true });
+
+    host.enviar({ tipo: "banir", jogadorId: bemVindo.voce.id });
+    assert.equal((await host.esperar("erro")).codigo, "banir-a-si");
+
+    const outraAba = await abrir({ cookie });
+    outraAba.enviar({ tipo: "entrar", codigo, apelido: "Eu de novo" });
+    const recusa = await outraAba.esperar("erro");
+    assert.equal(recusa.codigo, "apresentador-na-sala");
+    assert.match(recusa.mensagem, /já joga/);
+  });
+
+  it("só apresentar: fica fora da lista e não responde; o painel liga e desliga entre partidas", async () => {
+    const { codigo, host, bemVindo } = await prepararPartida();
+    assert.equal(bemVindo.sala.apresentadorJoga, false);
+    const ana = await entrarJogador(codigo, "Ana");
+    await listaCom(host, 1);
+
+    const liga = await cliente.patch(`/api/salas/${codigo}`, { apresentador_joga: true });
+    assert.equal(liga.status, 200);
+    assert.equal(liga.dados.sala.apresentadorJoga, true);
+    assert.deepEqual((await listaCom(host, 2)).map((j) => j.apelido), ["Ana", "Apresentador"]);
+
+    const desliga = await cliente.patch(`/api/salas/${codigo}`, { apresentador_joga: false });
+    assert.equal(desliga.dados.sala.apresentadorJoga, false);
+    assert.deepEqual((await listaCom(host, 1)).map((j) => j.apelido), ["Ana"]);
+
+    assert.equal((await cliente.patch(`/api/salas/${codigo}`, { apresentador_joga: "sim" })).status, 400);
+
+    // Com a partida andando, não muda.
+    host.enviar({ tipo: "comecar" });
+    const pergunta = await ana.esperar("pergunta");
+    assert.equal((await cliente.patch(`/api/salas/${codigo}`, { apresentador_joga: true })).status, 409);
+
+    // E quem só apresenta não responde.
+    host.enviar({ tipo: "responder", alternativaId: pergunta.alternativas[0].id });
+    assert.equal((await host.esperar("erro")).codigo, "nao-autorizado");
   });
 });

@@ -5,7 +5,7 @@ entram pelo celular com um código, e as perguntas aparecem para
 todo mundo ao mesmo tempo — com cronômetro e placar atualizando em
 tempo real.
 
-`Node 22` · `PostgreSQL 16` · `Redis 7` · `WebSocket` · `Docker Compose` · `Playwright` · `307 testes`
+`Node 22` · `PostgreSQL 16` · `Redis 7` · `WebSocket` · `Docker Compose` · `Playwright` · `324 testes`
 
 ![testes](https://github.com/G-Satoo/quiz/actions/workflows/testes.yml/badge.svg)
 
@@ -13,7 +13,7 @@ tempo real.
 
 | O telão, esperando a turma | Fim da partida |
 |---|---|
-| ![Sala de espera com código e QR](docs/capturas/sala-de-espera.png) | ![Pódio](docs/capturas/podio.png) |
+| ![Sala de espera com o código da sala](docs/capturas/sala-de-espera.png) | ![Pódio](docs/capturas/podio.png) |
 
 | No celular de quem joga | O resultado de cada pergunta |
 |---|---|
@@ -25,22 +25,38 @@ tempo real.
 
 ## O que dá para fazer
 
-- **Jogar ao vivo.** O apresentador abre a sala; a turma entra pelo
-  celular com o código ou apontando a câmera para o QR. Cronômetro
-  do servidor, placar a cada pergunta, bônus por acertos seguidos e
-  pódio no fim. Durante a pergunta, cada um vê quem está jogando — com
+- **Jogar ao vivo.** Quem abre a sala também joga: responde na
+  própria tela de apresentar e entra no placar (ou marca **Só
+  apresentar** ao montar a partida, para só conduzir — projetando
+  para uma turma, por exemplo). Os outros entram pelo celular
+  digitando o código da sala ou escolhendo-a na lista de salas
+  abertas. Cronômetro do servidor, bônus por acertos
+  seguidos e pódio no fim. Durante a pergunta, cada um vê quem está jogando — com
   o rosto de cada um, como no catálogo, e quem tem conta abre o
   cartãozinho do perfil — e quantos já responderam; dá para trocar de resposta até o tempo
-  acabar. O placar só aparece no pódio. Quem chega com a partida andando assiste à pergunta
+  acabar (quando todo mundo já respondeu, a pergunta ainda fica 3
+  segundos aberta, para quem respondeu por último também poder
+  trocar). O placar só aparece no pódio. Quem chega com a partida andando assiste à pergunta
   que está no ar e joga a partir da próxima. Depois do pódio, a sala
   volta para a espera: "Nova partida nesta sala" joga de novo com quem
   ficou.
+- **Mandar na sala.** Quem apresenta muda a sala sem fechá-la e sem
+  a turma ter de digitar outro código, pelo **⚙ Configurar sala**: troca
+  o quiz e quantas perguntas e segundos ele terá, se também joga, o
+  máximo de jogadores e se a sala é pública ou privada — entre uma
+  partida e outra (ninguém que já está dentro é tirado por isso). E
+  **bane** quem não devia estar ali — o ✕ na ficha da sala de espera,
+  ou a lista do **⚙ Sala** com a partida andando, que é a única coisa
+  que quem apresenta faz durante as perguntas: a pessoa sai na hora,
+  sai do placar e da pergunta no ar, e não entra de novo naquela sala
+  (com conta, pela conta; sem conta, pela aba e pelo apelido). Dá
+  para desfazer no mesmo painel.
 - **Achar uma sala.** O botão **Salas abertas**, no topo do catálogo,
   abre a lista de todas as salas: quem apresenta, quantos entraram e
   quantos cabem ("3/10", ou "Cheia"), se está na espera ou jogando, e
   quem pode entrar: **pública** (um clique) ou **privada**, que tem
-  sempre senha. O código do telão e o QR são o atalho para achar a
-  sala depressa — numa privada, quem chega por eles também digita a
+  sempre senha. O código do telão é o atalho para achar a sala
+  depressa — numa privada, quem chega por ele também digita a
   senha. Entrar com o código é uma opção da mesma tela.
 - **Criar quizzes**, à mão ou com IA (Claude, Gemini ou qualquer
   provedor compatível com a API da OpenAI). O tema do quiz é fixo, e gerar
@@ -98,7 +114,7 @@ cd api
 cp .env.example .env
 npm install
 npm run migrar                # cria as tabelas
-npm run semear                # a conta de demonstração e um quiz
+npm run semear                # a conta de demonstração e um rascunho dela
 npm run semear:catalogo       # 30 quizzes, jogadores, partidas e uma fila de moderação (opcional)
 npm run semear:salas          # salas abertas de exemplo, para ver o lobby (opcional)
 npm run simular:sala          # uma sala jogando sem parar, com robôs (opcional, com o site ligado)
@@ -118,6 +134,14 @@ ao autor o que ele quis dizer e ele respondeu contestando (do Enzo,
 esses autores mostra as notificações do outro lado. Para refazer só
 esses exemplos, sem mexer no resto do catálogo:
 `npm run semear:fila`.
+
+As datas inventadas contam a partir do dia em que o script rodou:
+num outro dia, o ranking de **Hoje** aparece vazio e os acessos da
+semana vão ficando velhos. Rode `npm run semear:catalogo` de novo
+para atualizar: ele refaz os quizzes do catálogo de demonstração e
+apaga quiz sem nenhuma pergunta; os outros ficam como estão. O
+`semear` também pode rodar de novo: ele
+reaproveita a conta demo e refaz só o rascunho de exemplo.
 
 O `semear:salas` abre uma sala de cada tipo: pública na espera com
 gente, pública vazia, pública cheia, duas privadas (a senha sai no
@@ -297,7 +321,12 @@ um teste só para ele.
 **Dá para trocar de resposta até a pergunta fechar**, e vale a
 última (com o tempo dela, para os pontos de velocidade). Trocar não
 dá vantagem: ninguém sabe se acertou antes de a pergunta fechar, e
-aí é para todo mundo junto.
+aí é para todo mundo junto. Quando todo mundo já respondeu, a
+pergunta não fecha no clique de quem respondeu por último: fica uma
+folga de 3 segundos (`FOLGA_TODOS_RESPONDERAM_MS`), e o cronômetro
+das telas pula para ela. A folga conta de quando o último respondeu
+e não recomeça a cada troca — ninguém segura a sala trocando sem
+parar.
 
 **O placar só aparece no fim.** Entre as perguntas, cada um vê se
 acertou e qual era a certa — e nada mais: nem pontos, nem placar, nem
@@ -315,12 +344,33 @@ esperando a pergunta seguinte. Na sala de espera, ao contrário,
 quem fecha a aba some: ninguém quer um saguão cheio de gente que
 desistiu.
 
-**A partida pode acabar antes da última pergunta.** No telão,
-“Encerrar partida” leva todo mundo ao pódio com o placar de agora;
-a pergunta que estiver no ar não conta para ninguém, porque nem
-todos tiveram a chance de responder. O fim é o de sempre: resultado
-gravado, ranking e estrelas. (“Encerrar pergunta”, ao lado, só fecha
-a pergunta e segue a partida.)
+**Com a partida andando, quem apresenta só bane.** Os pontos
+dependem do tempo de cada um, então ninguém corta o tempo dos outros:
+a pergunta fecha sozinha (quando o cronômetro acaba, ou 3 segundos
+depois de todo mundo responder), não há “Encerrar pergunta” nem
+“Encerrar partida” — quem apresenta e está na frente não termina a
+partida ali —, e a sala (quiz, acesso, limite) só muda entre uma
+partida e outra. “Próxima pergunta” continua, no resultado: a
+pergunta já fechou para todos, e avançar não muda o tempo de ninguém.
+Como ninguém mais fecha pergunta na mão, o servidor religa sozinho o
+cronômetro que um restart dele perdeu, quando alguém volta à sala.
+
+**Configurar a sala é HTTP; banir é WebSocket.** Mudar o quiz, o
+acesso ou o limite acontece uma vez e tem resposta — o erro (quiz
+fora do catálogo numa sala pública, mais perguntas do que o quiz tem)
+aparece na própria janela —, então é `PATCH /api/salas/:codigo`, que
+depois avisa a sala. Banir é um comando da partida, como avançar, e
+fecha a conexão de quem saiu na instância que a tiver. Trocar de um
+quiz para outro e voltar não infla o "mais acessados": cada quiz
+conta um acesso por sala.
+
+**Quem apresenta joga como os outros.** É o padrão de quem abre a
+sala pelo site: entra na lista com o nome da conta e responde pela
+mesma conexão de apresentar, com o mesmo cronômetro dos outros. Como
+não controla o tempo de ninguém e não vê a certa antes da hora (o
+telão mostra a pergunta como o celular, e a API só entrega o gabarito
+ao autor), a partida conta no ranking dele — a não ser que o quiz seja
+dele, como para qualquer autor.
 
 **O apresentador cair não derruba a sala.** Ele tem 90 segundos
 para voltar. Antes a sala era encerrada na hora, e isso tornava o
@@ -364,8 +414,13 @@ pergunta de cada partida, e os testes de integração passavam todos —
 eles falam com o servidor, e o erro estava no JavaScript da página.
 Agora um navegador de verdade abre o telão e o celular, e joga até
 o pódio. Outro teste recarrega o celular no meio de uma pergunta (e
-confere que ele volta para ela) e encerra a partida pelo telão. E um
-terceiro abre uma sala privada com senha e entra nela pelo lobby.
+confere que ele volta para ela), confere que o telão não tem como
+encerrar a pergunta nem a partida — o ⚙ Sala, no meio, só lista quem
+banir — e joga até o pódio. Um
+terceiro abre uma sala privada com senha e entra nela pelo lobby. E
+outro faz quem apresenta jogar pelo telão (responde e vê "Você
+acertou!"), bane um jogador pelo ✕ (o celular dele volta à entrada com
+o motivo) e troca o quiz pelo painel, com o mesmo código.
 
 O mesmo vale para a moderação (`tests/e2e/moderacao.test.js`): o
 aviso do editor enquanto se digita “hoje”, a contestação enviada pela
@@ -416,7 +471,8 @@ apresentar e denunciar exigem o cookie de sessão.
 
 | Método | Rota | O que faz |
 |---|---|---|
-| `POST` | `/api/salas` | Abre uma sala ao vivo e devolve o código (`publica`, `limite` de jogadores; sala privada exige `senha`) |
+| `POST` | `/api/salas` | Abre uma sala ao vivo e devolve o código (`publica`, `limite` de jogadores, `apresentador_joga` — verdadeiro por padrão; sala privada exige `senha`) |
+| `PATCH` | `/api/salas/:codigo` | Quem apresenta muda a sala entre uma partida e outra: `quiz_id`, `quantidade`, `segundos`, `apresentador_joga`, `publica`/`senha` e `limite` |
 | `POST` | `/api/salas/:codigo/senha` | Confere a senha de uma sala privada pelo código |
 | `GET` | `/api/salas` | Pública: o lobby, com as salas abertas e quem pode entrar em cada uma |
 | `POST` | `/api/salas/lobby/:id/entrar` | Troca uma sala do lobby pelo código (a privada, só com a senha certa) |
@@ -458,10 +514,11 @@ Mensagens são JSON com um campo `tipo`.
 | `{ tipo: "apresentar", codigo }` | o dono do quiz, identificado pelo cookie de sessão |
 | `{ tipo: "entrar", codigo, apelido, jogadorId?, senha? }` | o jogador (o id retoma o lugar numa reconexão; sala privada pede a senha) |
 | `{ tipo: "comecar" }` | o dono inicia a partida |
-| `{ tipo: "responder", alternativaId }` | o jogador responde |
-| `{ tipo: "proxima" }` | o dono avança |
-| `{ tipo: "encerrar-partida" }` | o dono termina a partida antes da última pergunta |
+| `{ tipo: "responder", alternativaId }` | o jogador responde (e quem apresenta, se também joga, pela mesma conexão) |
+| `{ tipo: "proxima" }` | o dono avança, depois do resultado (a pergunta no ar fecha sozinha) |
 | `{ tipo: "nova-partida" }` | depois do pódio, o dono chama todos de volta à sala de espera |
+| `{ tipo: "banir", jogadorId }` | o dono tira alguém da sala, e de vez |
+| `{ tipo: "desbanir", jogadorId }` | o dono desfaz um banimento |
 | `{ tipo: "avaliar", nota }` | o jogador dá nota ao quiz, depois do fim |
 
 **Do servidor:**
@@ -471,13 +528,15 @@ Mensagens são JSON com um campo `tipo`.
 | `{ tipo: "bem-vindo", papel, sala, ... }` | entrou com sucesso |
 | `{ tipo: "jogadores", jogadores: [...] }` | a lista mudou (cada um com `online`) |
 | `{ tipo: "pergunta", enunciado, alternativas, segundos }` | uma pergunta abriu (a quem volta à sala, também, com o tempo que sobra e `suaResposta`; a quem chegou no meio dela, com `espectador: true`) |
-| `{ tipo: "respondeu", quantos, total }` | alguém respondeu (só para o apresentador) |
+| `{ tipo: "respondeu", quantos, total, fechaEm? }` | alguém respondeu; quando todo mundo já respondeu, vem `fechaEm` (segundos até a pergunta fechar) |
 | `{ tipo: "sua-resposta", acertou, ganhos, bonus, sequencia }` | o resultado daquele jogador, só para ele |
 | `{ tipo: "resultado", distribuicao, placar }` | a pergunta fechou |
 | `{ tipo: "fim", placar }` | acabou a partida (e a sala volta para a espera) |
 | `{ tipo: "sala-de-espera" }` | o dono chamou todos para outra partida na mesma sala |
+| `{ tipo: "sala-atualizada", sala }` | o dono mudou a sala pelo painel (o quiz, o acesso, o limite) |
+| `{ tipo: "banidos", banidos: [...] }` | só para o dono: quem está banido (também vem no `bem-vindo` dele) |
 | `{ tipo: "sala-encerrada" }` | o apresentador não voltou |
-| `{ tipo: "erro", codigo, mensagem }` | deu errado (e a conexão fecha com 1008) |
+| `{ tipo: "erro", codigo, mensagem }` | deu errado (e a conexão fecha com 1008 — inclusive `banido`, para quem foi tirado da sala) |
 
 ## Pontuação e ranking
 
@@ -487,9 +546,8 @@ Mensagens são JSON com um campo `tipo`.
 - Acertar seguido dá bônus: +10% no segundo acerto consecutivo, até
   +50% no sexto. Errar ou não responder zera a sequência.
 - O ranking só soma partidas de **quiz do catálogo**, jogadas **com
-  conta**. O autor não pontua no próprio quiz, e só a primeira
-  partida do dia em cada quiz conta — repetir um quiz decorado não
-  rende pontos.
+  conta**. O autor não pontua no próprio quiz, e só a primeira partida
+  do dia em cada quiz conta — repetir um quiz decorado não rende pontos.
 - O dia e a semana viram à meia-noite de Brasília.
 
 ## Deploy
@@ -515,7 +573,7 @@ lá, nunca no repositório.
 | 3 | a partida: pergunta, cronômetro autoritativo, respostas, placar | **pronta** |
 | 4 | pub/sub entre instâncias, reconexão de quem cai | **pronta** · falta retomar partida após restart do servidor |
 | 5 | catálogo, geração e moderação por IA, capas, denúncias | **pronta** |
-| 6 | ranking, perfil, histórico, pódio, QR, recuperação de senha, autor anônimo | **pronta** |
+| 6 | ranking, perfil, histórico, pódio, recuperação de senha, autor anônimo | **pronta** |
 | 7 | triagem das denúncias pela IA, fila de moderação com sugestão e recado, notificações, contestar uma recusa, modo correção | **pronta** |
 | 8 | envio de e-mail de verdade (e com ele a confirmação do e-mail), relatório pós-partida para o apresentador | a seguir |
 
