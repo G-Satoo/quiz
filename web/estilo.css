@@ -4086,3 +4086,9 @@ a.card-jogador:hover .nome-jogador { text-decoration: underline; }
 
 /* A própria ficha, na sala de espera do telão. */
 .jogadores li.eu { border-color: var(--destaque); }
+
+/* A contagem do resultado até a próxima pergunta: a partida anda sozinha. */
+.proxima-em { margin: 0; flex: 1; font-size: 15px; color: var(--texto-fraco); }
+#tela-resultado .proxima-em:empty { display: none; }
+/* No celular, sozinha embaixo do veredito. */
+#tela-resultado > .proxima-em { text-align: center; margin-top: 18px; }

@@ -448,10 +448,11 @@
            errou. O placar sai no fim. -->
       <p class="acertaram">O placar sai no fim da partida.</p>
 
+      <!-- A partida anda sozinha: o resultado fica alguns segundos na
+           tela e a próxima abre — depois da última, o pódio. Ninguém
+           avança na mão. -->
       <div class="acoes-partida">
-        <!-- Avançar depois do resultado não muda o tempo de ninguém: a
-             pergunta já fechou para todos. -->
-        <button id="botao-proxima">Próxima pergunta</button>
+        <p class="proxima-em" id="proxima-em" aria-live="polite"></p>
         <button type="button" class="discreto botao-configurar" data-configurar>⚙ Sala</button>
       </div>
     </section>
@@ -2483,9 +2484,9 @@ function tratar(mensagem) {
   // De volta à sala de espera, para outra partida na mesma sala.
   if (mensagem.tipo === "sala-de-espera") return mostrar("espera");
 
-  // Clique duplo em "Ver placar final" ou "Próxima": o segundo chega
-  // com a partida já terminada. Não há o que avisar.
-  if (mensagem.tipo === "erro" && ["nao-comecou", "ja-terminou"].includes(mensagem.codigo)) return;
+  // Clique duplo em "Começar partida": o segundo chega com a partida
+  // já andando. Não há o que avisar.
+  if (mensagem.tipo === "erro" && mensagem.codigo === "ja-comecou") return;
 
   // Recusas de resposta de quem apresenta e joga (o tempo acabou no
   // meio do clique, chegou no meio da pergunta): não merecem um alerta.
@@ -2595,6 +2596,31 @@ function pararCronometro() {
     clearInterval(cronometro);
     cronometro = null;
   }
+  pararContagem();
+}
+
+// A contagem do resultado até a próxima pergunta (ou o pódio). Só
+// desenho, como o cronômetro: quem avança é o servidor.
+let contagem = null;
+
+function contarAteAProxima(segundos, ultima) {
+  pararContagem();
+  const texto = (n) => `${ultima ? "Placar final" : "Próxima pergunta"} em ${n} s`;
+  let restante = Math.max(0, segundos ?? 0);
+  $("proxima-em").textContent = texto(restante);
+
+  contagem = setInterval(() => {
+    restante -= 1;
+    $("proxima-em").textContent = texto(Math.max(0, restante));
+    if (restante <= 0) pararContagem();
+  }, 1000);
+}
+
+function pararContagem() {
+  if (contagem) {
+    clearInterval(contagem);
+    contagem = null;
+  }
 }
 
 // ----- Resultado -----
@@ -2604,7 +2630,7 @@ function mostrarResultado(mensagem) {
 
   $("titulo-resultado").textContent = `Resultado da pergunta ${mensagem.indice + 1}`;
   pintarMeuVeredito(Boolean(mensagem.assistiu));
-  $("botao-proxima").textContent = mensagem.ultima ? "Ver placar final" : "Próxima pergunta";
+  contarAteAProxima(mensagem.proximaEm, mensagem.ultima);
 
   const lista = $("distribuicao");
   lista.innerHTML = "";
@@ -2660,7 +2686,6 @@ function mostrarFim(mensagem) {
 
 // ----- Botões -----
 $("botao-comecar").addEventListener("click", () => conexao.enviar({ tipo: "comecar" }));
-$("botao-proxima").addEventListener("click", () => conexao.enviar({ tipo: "proxima" }));
 $("botao-nova-partida").addEventListener("click", () => conexao.enviar({ tipo: "nova-partida" }));
 </script>
 </body>

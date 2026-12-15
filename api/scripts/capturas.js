@@ -117,7 +117,9 @@ try {
       }
     }
 
-    await telao.locator("#tela-resultado").waitFor();
+    // A partida anda sozinha: cada resultado fica uns segundos na tela
+    // e a próxima pergunta abre (depois da última, o pódio).
+    await telao.locator("#titulo-resultado", { hasText: `Resultado da pergunta ${i + 1}` }).waitFor();
     if (i === 0) await foto(telao, "telao-resultado.png");
     if (i === 1) {
       // O veredito entra com um pulinho e confete: a foto espera parar.
@@ -125,8 +127,6 @@ try {
       await jogadores[0].waitForTimeout(1200);
       await foto(jogadores[0], "celular-resultado.png");
     }
-
-    await telao.locator("#botao-proxima").click();
   }
 
   await telao.locator("#tela-fim").waitFor();

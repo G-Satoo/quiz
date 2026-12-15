@@ -17,7 +17,7 @@ import { pool } from "../../db/pool.js";
 import { redis } from "../../src/redis.js";
 import { conectar } from "../ajuda/cliente-ws.js";
 import { MIN_PERGUNTAS } from "../../src/util/validacao.js";
-import { esquecerCronometro, FOLGA_TODOS_RESPONDERAM_MS } from "../../src/tempo-real/partida.js";
+import { esquecerCronometro, FOLGA_TODOS_RESPONDERAM_MS, ritmo } from "../../src/tempo-real/partida.js";
 
 let servidor;
 let cliente;
@@ -49,6 +49,9 @@ afterEach(async () => {
   // virava um "Connection is closed" no log de uma suíte que passou.
   for (const codigo of salas) esquecerCronometro(codigo);
   salas = [];
+
+  // Teste que esticou a pausa do resultado devolve a de sempre.
+  ritmo.pausaResultadoMs = Number(process.env.PAUSA_RESULTADO_MS);
 });
 
 after(async () => {
@@ -448,8 +451,8 @@ describe("resultado e pontuação", () => {
   });
 });
 
-describe("avançar e terminar", () => {
-  it("vai para a pergunta seguinte", async () => {
+describe("a partida anda sozinha", () => {
+  it("o resultado fica a pausa na tela, e a próxima pergunta abre sozinha", async () => {
     const { codigo, host } = await prepararPartida();
     const ana = await entrarJogador(codigo, "Ana");
 
@@ -457,30 +460,29 @@ describe("avançar e terminar", () => {
     const primeira = await ana.esperar("pergunta");
 
     ana.enviar({ tipo: "responder", alternativaId: primeira.alternativas[0].id });
-    await host.esperar("resultado");
-
-    host.enviar({ tipo: "proxima" });
+    const resultado = await ana.esperar("resultado");
+    const fechou = Date.now();
+    // As telas contam até a próxima.
+    assert.equal(resultado.proximaEm, Math.ceil(ritmo.pausaResultadoMs / 1000));
 
     const segunda = await ana.esperar("pergunta");
+    assert.ok(Date.now() - fechou >= ritmo.pausaResultadoMs - 50, "esperou a pausa do resultado");
     assert.equal(segunda.enunciado, "Maior rio do mundo?");
     assert.equal(segunda.indice, 1);
   });
 
-  it("termina com o placar final depois da última", async () => {
+  it("depois da última, o pódio vem sozinho", async () => {
     const { codigo, host } = await prepararPartida();
     const ana = await entrarJogador(codigo, "Ana");
 
+    host.enviar({ tipo: "comecar" });
     for (let i = 0; i < TOTAL; i++) {
-      host.enviar(i === 0 ? { tipo: "comecar" } : { tipo: "proxima" });
-
       const pergunta = await ana.esperar("pergunta");
       ana.enviar({ tipo: "responder", alternativaId: pergunta.alternativas[0].id });
 
       const resultado = await host.esperar("resultado");
       assert.equal(resultado.ultima, i === TOTAL - 1);
     }
-
-    host.enviar({ tipo: "proxima" });
 
     const fim = await host.esperar("fim");
     assert.equal(fim.placar[0].apelido, "Ana");
@@ -489,9 +491,10 @@ describe("avançar e terminar", () => {
 
 /** Joga todas as perguntas com todos respondendo a primeira alternativa. */
 async function jogarAteOFim(host, jogadores) {
+  // A partida anda sozinha: começa, e cada pergunta abre depois da
+  // pausa do resultado da anterior; depois da última, vem o pódio.
+  host.enviar({ tipo: "comecar" });
   for (let i = 0; i < TOTAL; i++) {
-    host.enviar(i === 0 ? { tipo: "comecar" } : { tipo: "proxima" });
-
     for (const jogador of jogadores) {
       const pergunta = await jogador.esperar("pergunta");
       jogador.enviar({ tipo: "responder", alternativaId: pergunta.alternativas[0].id });
@@ -500,7 +503,6 @@ async function jogarAteOFim(host, jogadores) {
     await host.esperar("resultado");
   }
 
-  host.enviar({ tipo: "proxima" });
   for (const jogador of jogadores) await jogador.esperar("fim");
   return host.esperar("fim");
 }
@@ -707,7 +709,6 @@ describe("partida com quantidade e tempo escolhidos", () => {
 
     ana.enviar({ tipo: "responder", alternativaId: primeira.alternativas[0].id });
     await host.esperar("resultado");
-    host.enviar({ tipo: "proxima" });
 
     const segunda = await ana.esperar("pergunta");
     assert.equal(segunda.segundos, 15);
@@ -934,7 +935,6 @@ describe("sequência de acertos", () => {
     assert.equal(primeira.bonus, 0);
 
     // Maior rio: Amazonas é a segunda (certa) — dois seguidos, +10%.
-    host.enviar({ tipo: "proxima" });
     pergunta = await ana.esperar("pergunta");
     ana.enviar({ tipo: "responder", alternativaId: pergunta.alternativas[1].id });
     const segunda = await ana.esperar("sua-resposta");
@@ -943,7 +943,6 @@ describe("sequência de acertos", () => {
     assert.equal(segunda.bonus, Math.round((segunda.ganhos - segunda.bonus) * 0.1));
 
     // Enchimento: a certa é a primeira; responder a segunda erra e zera.
-    host.enviar({ tipo: "proxima" });
     pergunta = await ana.esperar("pergunta");
     ana.enviar({ tipo: "responder", alternativaId: pergunta.alternativas[1].id });
     const terceira = await ana.esperar("sua-resposta");
@@ -951,7 +950,6 @@ describe("sequência de acertos", () => {
     assert.equal(terceira.sequencia, 0);
 
     // Acertar de novo recomeça do 1, sem bônus.
-    host.enviar({ tipo: "proxima" });
     pergunta = await ana.esperar("pergunta");
     ana.enviar({ tipo: "responder", alternativaId: pergunta.alternativas[0].id });
     const quarta = await ana.esperar("sua-resposta");
@@ -1020,6 +1018,8 @@ describe("voltar à sala com a partida andando", () => {
   });
 
   it("no resultado: recebe o próprio veredito e o resultado da sala, iguais aos que perdeu", async () => {
+    // O resultado fica na tela o bastante para a Ana cair e voltar nele.
+    ritmo.pausaResultadoMs = 2000;
     const { codigo, host } = await prepararPartida();
     const ana = await entrarJogador(codigo, "Ana");
     const bia = await entrarJogador(codigo, "Bia");
@@ -1061,33 +1061,36 @@ describe("voltar à sala com a partida andando", () => {
 // Com a partida andando, quem apresenta só bane
 //
 // Os pontos dependem do tempo de cada um. Quem apresenta — que às
-// vezes também joga — não fecha a pergunta antes, não encerra a
-// partida (nem quando está na frente) e não mexe na sala: a pergunta
-// fecha sozinha, e "próxima" só vale depois do resultado.
+// vezes também joga — não fecha a pergunta antes, não avança, não
+// encerra a partida (nem quando está na frente) e não mexe na sala.
+// A partida anda sozinha.
 // ============================================================
 
 describe("com a partida andando, quem apresenta só bane", () => {
-  it("não fecha a pergunta no ar, e não há como encerrar a partida", async () => {
-    const { codigo, host } = await prepararPartida();
+  it("não há como fechar a pergunta, avançar ou encerrar a partida", async () => {
+    const { codigo, host, cookie } = await prepararPartida();
+    void host; // o telão de prepararPartida fica aberto, só olhando
     const ana = await entrarJogador(codigo, "Ana");
 
     host.enviar({ tipo: "comecar" });
     const pergunta = await ana.esperar("pergunta");
 
-    // "Próxima" com a pergunta no ar: recusada, sem derrubar o telão.
-    host.enviar({ tipo: "proxima" });
-    assert.equal((await host.esperar("erro")).codigo, "pergunta-no-ar");
+    // Nem "próxima" nem "encerrar-partida" existem: são recusados como
+    // mensagem desconhecida (cada um numa conexão de telão, porque a
+    // recusa fecha a conexão).
+    for (const tipo of ["proxima", "encerrar-partida"]) {
+      const telao = await abrir({ cookie });
+      telao.enviar({ tipo: "apresentar", codigo });
+      await telao.esperar("bem-vindo");
+      telao.enviar({ tipo });
+      assert.equal((await telao.esperar("erro")).codigo, "tipo-desconhecido", tipo);
+    }
     await assert.rejects(ana.esperar("resultado", 300), "a pergunta continua no ar");
 
-    // Ela fecha quando todo mundo responde; aí, sim, dá para avançar.
+    // Ela fecha quando todo mundo responde, e a próxima abre sozinha.
     ana.enviar({ tipo: "responder", alternativaId: pergunta.alternativas[0].id });
-    await host.esperar("resultado");
-    host.enviar({ tipo: "proxima" });
+    await ana.esperar("resultado");
     assert.equal((await ana.esperar("pergunta")).indice, 1);
-
-    // Encerrar a partida não existe mais.
-    host.enviar({ tipo: "encerrar-partida" });
-    assert.equal((await host.esperar("erro")).codigo, "tipo-desconhecido");
   });
 
   it("a sala não muda: nem o quiz, nem o limite, nem quem entra", async () => {
@@ -1103,7 +1106,9 @@ describe("com a partida andando, quem apresenta só bane", () => {
     }
   });
 
-  it("o servidor religa o cronômetro perdido quando alguém volta à sala", async () => {
+  it("o servidor religa o relógio perdido quando alguém volta à sala", async () => {
+    // Pausa longa: aqui o avanço só pode vir da retomada.
+    ritmo.pausaResultadoMs = 60_000;
     const { codigo, host, cookie } = await prepararPartida();
     const ana = await entrarJogador(codigo, "Ana");
 
@@ -1118,10 +1123,22 @@ describe("com a partida andando, quem apresenta só bane", () => {
 
     // Quem apresenta reconecta (a tela faz isso sozinha): a pergunta fecha.
     await host.fechar();
-    const voltou = await abrir({ cookie });
-    voltou.enviar({ tipo: "apresentar", codigo });
-    await voltou.esperar("bem-vindo");
+    let telao = await abrir({ cookie });
+    telao.enviar({ tipo: "apresentar", codigo });
+    await telao.esperar("bem-vindo");
     assert.equal((await ana.esperar("resultado")).indice, 0);
+
+    // De novo, agora no resultado: o avanço se perde, e a pausa passa.
+    esquecerCronometro(codigo);
+    await redis.hset(`sala:${codigo}`, "fechou_em_ms", String(Date.now() - 120_000));
+    await assert.rejects(ana.esperar("pergunta", 300));
+
+    // Quem volta (aqui, a Ana) religa: a próxima pergunta abre.
+    await telao.fechar();
+    telao = await abrir({ cookie });
+    telao.enviar({ tipo: "apresentar", codigo });
+    await telao.esperar("bem-vindo");
+    assert.equal((await ana.esperar("pergunta")).indice, 1);
   });
 });
 
@@ -1220,8 +1237,7 @@ describe("quem chega com a partida andando", () => {
     await host.esperar("resultado");
     await volta.esperar("resultado");
 
-    // A próxima é dela.
-    host.enviar({ tipo: "proxima" });
+    // A próxima (que abre sozinha) é dela.
     const segunda = await volta.esperar("pergunta");
     assert.equal(segunda.indice, 1);
     assert.ok(!segunda.espectador);
@@ -1230,6 +1246,8 @@ describe("quem chega com a partida andando", () => {
   });
 
   it("no resultado: vê o resultado como quem assistiu, e joga a próxima", async () => {
+    // O resultado fica na tela o bastante para alguém chegar no meio dele.
+    ritmo.pausaResultadoMs = 2000;
     const { codigo, host } = await prepararPartida();
     const ana = await entrarJogador(codigo, "Ana");
 
@@ -1242,8 +1260,9 @@ describe("quem chega com a partida andando", () => {
     const resultado = await caio.esperar("resultado");
     assert.equal(resultado.assistiu, true);
     assert.ok(resultado.placar.some((j) => j.apelido === "Caio" && j.pontos === 0));
+    // Chegou no meio da pausa: a contagem é do que sobra dela.
+    assert.ok(resultado.proximaEm >= 1 && resultado.proximaEm <= 2);
 
-    host.enviar({ tipo: "proxima" });
     const segunda = await caio.esperar("pergunta");
     caio.enviar({ tipo: "responder", alternativaId: segunda.alternativas[0].id });
     await caio.esperar("resposta-recebida");
@@ -1584,9 +1603,9 @@ describe("quem apresenta também joga", () => {
     assert.deepEqual(lista.map((j) => j.apelido), ["Ana", "Apresentador"]);
     assert.ok(lista.find((j) => j.apelido === "Apresentador").usuarioId, "com o rosto da conta");
 
-    // A partida inteira: ele acerta pelo telão, a Ana erra.
+    // A partida inteira (que anda sozinha): ele acerta pelo telão, a Ana erra.
+    host.enviar({ tipo: "comecar" });
     for (let i = 0; i < TOTAL; i++) {
-      host.enviar(i === 0 ? { tipo: "comecar" } : { tipo: "proxima" });
       const pergunta = await host.esperar("pergunta");
       await ana.esperar("pergunta");
       const certa = pergunta.alternativas.find((a) => a.texto === "Certa").id;
@@ -1601,7 +1620,6 @@ describe("quem apresenta também joga", () => {
       await host.esperar("resultado");
     }
 
-    host.enviar({ tipo: "proxima" });
     const fim = await host.esperar("fim");
     assert.deepEqual(fim.placar.map((p) => p.apelido), ["Apresentador", "Ana"]);
 

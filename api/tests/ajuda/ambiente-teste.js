@@ -27,6 +27,11 @@ process.env.DATABASE_SSL = "false";
 // aberta para quem quiser trocar. Aqui, 300 ms — dá para testar a
 // troca nessa folga sem cada pergunta da suíte esperar 3 segundos.
 process.env.FOLGA_TODOS_RESPONDERAM_MS = "300";
+
+// O resultado fica 8 segundos na tela antes da próxima pergunta (a
+// partida anda sozinha). Aqui, 300 ms. O teste que precisa olhar o
+// resultado com calma estica a pausa só para ele (partida.ritmo).
+process.env.PAUSA_RESULTADO_MS = "300";
 process.env.COOKIE_SEGURO = "false";
 
 // Os testes NUNCA chamam a IA de verdade: sem chave, sem cota,

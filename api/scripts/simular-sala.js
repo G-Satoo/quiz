@@ -10,8 +10,8 @@
 // verdade, um apresentador e cinco jogadores-robô — três com conta
 // (contas de demonstração: aparecem com o rosto e abrem o perfil) e
 // dois sem conta (só o apelido). O apresentador
-// começa, mostra o resultado de cada pergunta, avança, e no fim
-// começa outra partida na mesma sala — para sempre. Os robôs
+// começa a partida (que anda sozinha) e, depois do pódio, começa
+// outra na mesma sala — para sempre. Os robôs
 // respondem depois de alguns segundos e acertam a maior parte.
 //
 // Você entra pelo lobby ("Salas abertas") quando quiser: no meio de
@@ -51,7 +51,6 @@ const ROBOS = [
 ];
 const SEGUNDOS = 15;       // por pergunta: partida de uns 3 minutos
 const ACERTO = 0.65;       // quanto os robôs acertam
-const PAUSA_RESULTADO = 6; // segundos olhando o resultado antes da próxima
 const PAUSA_PODIO = 15;    // segundos no pódio
 const PAUSA_ESPERA = 12;   // segundos na sala de espera, para gente nova entrar
 
@@ -151,16 +150,10 @@ async function robo(codigo, { conta, apelido }, gabarito) {
 /** O apresentador: conduz partida atrás de partida. */
 async function apresentar(codigo, cookie) {
   const conexao = await conectar(cookie);
-  let proximoPasso = null;
-
-  // Cada fase marca o que fazer depois. A pergunta no ar ninguém
-  // fecha: ela fecha sozinha, no servidor (que religa o cronômetro
-  // depois de um restart). Quem apresenta só avança depois do resultado.
+  // A partida anda sozinha, no servidor: a pergunta fecha, o resultado
+  // fica uns segundos e a próxima abre. Quem apresenta só narra, e
+  // depois do pódio começa outra.
   conexao.aoReceber(async (mensagem) => {
-    // Só a troca de fase cancela o passo marcado ("respondeu" e a
-    // lista de jogadores chegam no meio e não mudam nada).
-    if (["pergunta", "resultado", "fim"].includes(mensagem.tipo)) clearTimeout(proximoPasso);
-
     if (mensagem.tipo === "pergunta") {
       dizer(`Pergunta ${mensagem.indice + 1} de ${mensagem.total}: ${mensagem.enunciado}`);
     }
@@ -168,7 +161,6 @@ async function apresentar(codigo, cookie) {
     if (mensagem.tipo === "resultado") {
       const lider = mensagem.placar[0];
       dizer(`  resultado · lidera ${lider?.apelido ?? "—"} (${lider?.pontos ?? 0})`);
-      proximoPasso = setTimeout(() => conexao.enviar({ tipo: "proxima" }), PAUSA_RESULTADO * 1000);
     }
 
     if (mensagem.tipo === "fim") {

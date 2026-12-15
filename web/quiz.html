@@ -194,7 +194,7 @@ montarSininho(document.getElementById("lugar-sininho"));
 const $ = (id) => document.getElementById(id);
 
 const MINIMO_PERGUNTAS = 10;
-const RESULTADO_S = 10;          // tela de resultado entre perguntas
+const RESULTADO_S = 8;           // resultado entre perguntas: o mesmo do servidor (ritmo.pausaResultadoMs)
 const SEGUNDOS_SUGERIDOS = 20;
 
 const CATEGORIAS = {
@@ -521,9 +521,9 @@ $("botao-duplicar").addEventListener("click", async () => {
 // ============================================================
 // Montar a partida
 //
-// A duração é uma ESTIMATIVA: quem passa para a próxima pergunta é
-// o apresentador. A conta usa 10 s de resultado por pergunta.
-// (A mesma lógica da página de edição — ver editor.html.)
+// A duração é uma ESTIMATIVA: a partida anda sozinha (8 s de
+// resultado por pergunta), mas a pergunta fecha antes do tempo quando
+// todo mundo responde.
 // ============================================================
 
 function formatarDuracao(segundosTotais) {

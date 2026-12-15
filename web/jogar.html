@@ -112,6 +112,8 @@
         <p class="rotulo-presenca">Na sala · <span id="quantos-na-sala">0</span></p>
         <ul class="quem-joga" id="quem-joga-resultado"></ul>
       </div>
+      <!-- A partida anda sozinha: a próxima pergunta abre em alguns segundos. -->
+      <p class="proxima-em" id="proxima-em" aria-live="polite"></p>
       <p class="placar-no-fim">O placar sai no fim da partida.</p>
     </section>
 
@@ -605,6 +607,31 @@ function pararCronometro() {
     clearInterval(cronometro);
     cronometro = null;
   }
+  pararContagem();
+}
+
+// A contagem do resultado até a próxima pergunta (ou o pódio). Só
+// desenho, como o cronômetro: quem avança é o servidor.
+let contagem = null;
+
+function contarAteAProxima(segundos, ultima) {
+  pararContagem();
+  const texto = (n) => `${ultima ? "Placar final" : "Próxima pergunta"} em ${n} s`;
+  let restante = Math.max(0, segundos ?? 0);
+  $("proxima-em").textContent = texto(restante);
+
+  contagem = setInterval(() => {
+    restante -= 1;
+    $("proxima-em").textContent = texto(Math.max(0, restante));
+    if (restante <= 0) pararContagem();
+  }, 1000);
+}
+
+function pararContagem() {
+  if (contagem) {
+    clearInterval(contagem);
+    contagem = null;
+  }
 }
 
 /**
@@ -627,6 +654,7 @@ function mostrarResultado(mensagem) {
 
   ultimoResultado = mensagem;
   pintarVeredito({ comEfeito: true });
+  contarAteAProxima(mensagem.proximaEm, mensagem.ultima);
 }
 
 /**

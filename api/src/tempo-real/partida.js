@@ -23,12 +23,17 @@
 //      uma folga curta (fecharEmBreve): sem ela, quem respondia por
 //      último fechava a pergunta no clique e nunca podia trocar.
 //
-// O fechamento automático da pergunta é um setTimeout deste
-// processo, e um restart do servidor o perde. Quem apresenta não
-// fecha pergunta na mão (os pontos dependem do tempo), então quem o
-// religa é o próprio servidor: quando alguém volta à sala depois da
-// queda, retomarCronometro lê a hora de início no Redis e agenda o
-// fechamento para o tempo que sobra.
+// A PARTIDA ANDA SOZINHA. A pergunta fecha quando o tempo acaba
+// (ou um pouco depois de todo mundo responder); o resultado fica na
+// tela por ritmo.pausaResultadoMs e a próxima abre — depois da
+// última, o pódio. Quem apresenta não fecha, não avança e não
+// encerra: os pontos dependem do tempo de cada um.
+//
+// Os dois relógios (fechar a pergunta, avançar do resultado) são
+// setTimeout deste processo, e um restart do servidor os perde. Quem
+// os religa é o próprio servidor: quando alguém volta à sala depois
+// da queda, retomarCronometro lê no Redis a hora em que a pergunta
+// abriu (ou fechou) e agenda o passo para o tempo que sobra.
 // ============================================================
 
 import { pool } from "../../db/pool.js";
@@ -45,6 +50,14 @@ const TOLERANCIA_MS = 400;
 // senão cada pergunta da suíte esperaria 3 segundos à toa.
 export const FOLGA_TODOS_RESPONDERAM_MS =
   Number(process.env.FOLGA_TODOS_RESPONDERAM_MS) || 3000;
+
+// Quanto o resultado fica na tela antes da próxima pergunta (ou do
+// pódio). Um objeto, e não uma constante: os testes que olham o
+// resultado com calma esticam a pausa só para eles (ver
+// ambiente-teste.js, onde ela é curta para a suíte não esperar).
+export const ritmo = {
+  pausaResultadoMs: Number(process.env.PAUSA_RESULTADO_MS) || 8000
+};
 
 // Os cronômetros em andamento, um por sala. Vivem no processo
 // porque são setTimeout — ver a limitação no topo do arquivo.
@@ -318,7 +331,7 @@ export async function fecharPergunta(codigo) {
 
   await salas.gravarSequencias(codigo, sequencias);
 
-  await salas.mudarFase(codigo, "resultado");
+  await salas.marcarResultado(codigo, Date.now());
 
   const placar = await salas.lerPlacar(codigo);
 
@@ -328,8 +341,36 @@ export async function fecharPergunta(codigo) {
     alternativaCorretaId: correta.id,
     distribuicao: distribuir(pergunta, respostas),
     placar,
-    porJogador
+    porJogador,
+    // Em quantos segundos vem a próxima (ou o pódio): as telas contam.
+    proximaEm: Math.ceil(ritmo.pausaResultadoMs / 1000)
   };
+}
+
+/**
+ * Agenda o passo depois do resultado da pergunta `indice`: daqui a
+ * `esperaMs` (a pausa inteira, ou o que sobra dela numa retomada),
+ * chama aoAvancar(indice + 1) — que abre a próxima ou, depois da
+ * última, termina a partida.
+ *
+ * Só avança se a sala ainda está naquele resultado, e só uma vez
+ * (salas.reservarAvanco).
+ */
+export function agendarAvanco(codigo, indice, aoAvancar, esperaMs = ritmo.pausaResultadoMs) {
+  cancelarCronometro(codigo);
+
+  const cronometro = setTimeout(async () => {
+    cronometros.delete(codigo);
+
+    const agora = await salas.lerPerguntaAberta(codigo);
+    if (agora.fase !== "resultado" || agora.indice !== indice) return;
+    if (!(await salas.reservarAvanco(codigo, indice))) return;
+
+    aoAvancar(indice + 1);
+  }, Math.max(0, esperaMs));
+
+  cronometro.unref(); // ver abrirPergunta
+  cronometros.set(codigo, cronometro);
 }
 
 /**
@@ -384,7 +425,7 @@ function distribuir(pergunta, respostas) {
  * resultado, vê o resultado e joga a seguinte.
  */
 export async function situacaoParaQuemVolta(codigo, jogadorId, { novo = false } = {}) {
-  const { fase, indice, inicioMs } = await salas.lerPerguntaAberta(codigo);
+  const { fase, indice, inicioMs, fechouEmMs } = await salas.lerPerguntaAberta(codigo);
   if ((fase !== "pergunta" && fase !== "resultado") || indice === null) return [];
 
   const perguntas = await salas.lerPerguntas(codigo);
@@ -433,7 +474,9 @@ export async function situacaoParaQuemVolta(codigo, jogadorId, { novo = false } 
     ultima: indice === perguntas.length - 1,
     alternativaCorretaId: pergunta.alternativas.find((a) => a.correta).id,
     distribuicao: distribuir(pergunta, respostas),
-    placar: await salas.lerPlacar(codigo)
+    placar: await salas.lerPlacar(codigo),
+    // O que SOBRA da pausa, como o tempo da pergunta para quem volta.
+    proximaEm: Math.max(0, Math.ceil((ritmo.pausaResultadoMs - (Date.now() - (fechouEmMs ?? Date.now()))) / 1000))
   });
   return mensagens;
 }
@@ -460,18 +503,26 @@ export async function contarRespostas(codigo) {
 }
 
 /**
- * Religa o cronômetro da pergunta no ar, se este processo não tem
- * um — o servidor reiniciou, ou a pergunta abriu em outra instância
- * que caiu. Fecha no tempo que sobra (na hora, se já acabou).
+ * Religa o relógio da partida, se este processo não tem um — o
+ * servidor reiniciou, ou a partida andava em outra instância que
+ * caiu. Com a pergunta no ar, fecha no tempo que sobra; no resultado,
+ * avança no que sobra da pausa (na hora, se já acabou).
  *
  * Dois cronômetros para a mesma pergunta, em instâncias diferentes,
  * não contam ponto duas vezes: quem fecha reserva o fechamento antes
  * (ver salas.reservarFechamento).
  */
-export async function retomarCronometro(codigo, aoFechar) {
+export async function retomarCronometro(codigo, { aoFechar, aoAvancar }) {
   if (cronometros.has(codigo)) return;
 
-  const { fase, indice, inicioMs } = await salas.lerPerguntaAberta(codigo);
+  const { fase, indice, inicioMs, fechouEmMs } = await salas.lerPerguntaAberta(codigo);
+
+  // No resultado: avança no que sobra da pausa.
+  if (fase === "resultado" && fechouEmMs !== null) {
+    agendarAvanco(codigo, indice, aoAvancar, ritmo.pausaResultadoMs - (Date.now() - fechouEmMs));
+    return;
+  }
+
   if (fase !== "pergunta" || inicioMs === null) return;
 
   const pergunta = (await salas.lerPerguntas(codigo))?.[indice];

@@ -417,7 +417,7 @@ export async function voltarParaEspera(codigo) {
   const total = Number(totalBruto ?? 0);
 
   const chaves = [chavePerguntas(codigo), chavePontos(codigo), chaveSequencias(codigo), chaveEspectadores(codigo)];
-  for (let i = 0; i < total; i++) chaves.push(chaveRespostas(codigo, i), chaveFechou(codigo, i));
+  for (let i = 0; i < total; i++) chaves.push(chaveRespostas(codigo, i), chaveFechou(codigo, i), chaveAvancou(codigo, i));
 
   const [jogadores, online] = await Promise.all([
     redis.hgetall(chaveJogadores(codigo)),
@@ -428,7 +428,7 @@ export async function voltarParaEspera(codigo) {
   const lote = redis
     .multi()
     .del(...chaves)
-    .hdel(chaveSala(codigo), "indice", "inicio_ms", "total_perguntas")
+    .hdel(chaveSala(codigo), "indice", "inicio_ms", "fechou_em_ms", "total_perguntas")
     .hset(chaveSala(codigo), { fase: "aguardando", rodada: String(Number(rodadaBruta ?? 1) + 1) });
   if (foram.length > 0) lote.hdel(chaveJogadores(codigo), ...foram);
   await lote.exec();
@@ -464,6 +464,7 @@ const chavePontos = (codigo) => `sala:${codigo}:pontos`;
 const chaveContas = (codigo) => `sala:${codigo}:contas`;
 const chaveSequencias = (codigo) => `sala:${codigo}:sequencias`;
 const chaveFechou = (codigo, indice) => `sala:${codigo}:fechou:${indice}`;
+const chaveAvancou = (codigo, indice) => `sala:${codigo}:avancou:${indice}`;
 
 // Quem chegou no meio de uma pergunta: jogadorId -> índice dela. Essa
 // a pessoa só assiste; responde a partir da próxima.
@@ -536,13 +537,34 @@ export async function abrirPergunta(codigo, indice, inicioMs) {
 }
 
 export async function lerPerguntaAberta(codigo) {
-  const dados = await redis.hmget(chaveSala(codigo), "fase", "indice", "inicio_ms");
+  const dados = await redis.hmget(chaveSala(codigo), "fase", "indice", "inicio_ms", "fechou_em_ms");
 
   return {
     fase: dados[0],
     indice: dados[1] === null ? null : Number(dados[1]),
-    inicioMs: dados[2] === null ? null : Number(dados[2])
+    inicioMs: dados[2] === null ? null : Number(dados[2]),
+    // Quando a pergunta fechou: é daí que conta a pausa do resultado
+    // até a próxima (e de onde ela é retomada depois de um restart).
+    fechouEmMs: dados[3] === null ? null : Number(dados[3])
   };
+}
+
+/** A pergunta fechou: a sala mostra o resultado, desde agora. */
+export async function marcarResultado(codigo, agoraMs) {
+  await redis.hset(chaveSala(codigo), { fase: "resultado", fechou_em_ms: String(agoraMs) });
+}
+
+/**
+ * Reserva o direito de avançar do resultado desta pergunta para a
+ * próxima. Só o primeiro ganha — o mesmo raciocínio de
+ * reservarFechamento: o avanço pode ser disparado por dois relógios
+ * (o desta instância e o retomado depois de um restart, ou o de outra
+ * instância), e abrir a mesma pergunta duas vezes zeraria o tempo de
+ * quem já está respondendo.
+ */
+export async function reservarAvanco(codigo, indice) {
+  const reservou = await redis.set(chaveAvancou(codigo, indice), "1", "EX", VALIDADE_SEGUNDOS, "NX");
+  return reservou === "OK";
 }
 
 /**

@@ -34,9 +34,6 @@
 //   { tipo: "entrar", codigo, apelido, jogadorId? }   o jogador entra
 //   { tipo: "comecar" }                       o dono inicia a partida
 //   { tipo: "responder", alternativaId }      o jogador responde
-//   { tipo: "proxima" }                       o dono avança, depois do
-//                                             resultado (a pergunta no
-//                                             ar fecha sozinha)
 //   { tipo: "banir", jogadorId }              o dono tira alguém da sala
 //   { tipo: "desbanir", jogadorId }           o dono desfaz o banimento
 //
@@ -50,7 +47,8 @@
 //   { tipo: "pergunta", enunciado, ... }      uma pergunta abriu
 //   { tipo: "respondeu", quantos, total,      alguém respondeu; com
 //     fechaEm? }                              todos, fecha em fechaEm s
-//   { tipo: "resultado", distribuicao, ... }  a pergunta fechou
+//   { tipo: "resultado", distribuicao,        a pergunta fechou; a próxima
+//     proximaEm, ... }                        abre sozinha em proximaEm s
 //   { tipo: "fim", placar }                   acabou a partida
 //   { tipo: "sala-encerrada" }                o apresentador desistiu
 //   { tipo: "erro", codigo, mensagem }        deu errado
@@ -473,8 +471,6 @@ async function tratar(socket, mensagem) {
       return comecar(socket);
     case "responder":
       return responder(socket, mensagem);
-    case "proxima":
-      return proxima(socket);
     case "nova-partida":
       return novaPartida(socket);
     case "banir":
@@ -516,8 +512,9 @@ async function apresentar(socket, { codigo: bruto }) {
   cancelarEncerramento(codigo);
   await salas.marcarApresentadorPresente(codigo);
 
-  // O servidor reiniciou com uma pergunta no ar: o cronômetro dela
-  // morreu junto. Ninguém mais a fecha na mão, então é aqui que ele volta.
+  // O servidor reiniciou com a partida andando: o relógio dela (fechar
+  // a pergunta, avançar do resultado) morreu junto. A partida anda
+  // sozinha, então é aqui que ele volta.
   await retomarCronometro(codigo);
 
   const novo = sala.apresentadorJoga ? await colocarApresentadorNaLista(sala, socket.jogadorId) : false;
@@ -776,7 +773,7 @@ async function entrar(socket, { codigo: bruto, apelido, jogadorId: anterior, sen
   await transmitirJogadores(codigo);
 
   // Mesma retomada de quando quem apresenta volta: depois de um restart,
-  // quem reconecta primeiro religa o cronômetro da pergunta no ar.
+  // quem reconecta primeiro religa o relógio da partida.
   await retomarCronometro(codigo);
 
   // Partida andando: a pergunta no ar (com o tempo que sobra) ou o
@@ -877,8 +874,18 @@ async function encerrarPergunta(codigo) {
     ultima: resultado.ultima,
     alternativaCorretaId: resultado.alternativaCorretaId,
     distribuicao: resultado.distribuicao,
-    placar: resultado.placar
+    placar: resultado.placar,
+    proximaEm: resultado.proximaEm
   });
+
+  // A partida anda sozinha: depois da pausa do resultado, a próxima
+  // pergunta (ou, depois da última, o pódio).
+  partida.agendarAvanco(codigo, resultado.indice, avancar(codigo));
+}
+
+/** O passo depois do resultado: abre a pergunta `indice` (ou termina). */
+function avancar(codigo) {
+  return (indice) => abrirPerguntaDaSala(codigo, indice).catch((erro) => console.error(erro));
 }
 
 /** O apresentador inicia a partida. */
@@ -917,9 +924,12 @@ async function comecar(socket) {
   await abrirPerguntaDaSala(codigo, 0);
 }
 
-/** Religa o fechamento da pergunta no ar, se este processo o perdeu. */
+/** Religa o relógio da partida (fechar a pergunta, avançar do resultado), se este processo o perdeu. */
 function retomarCronometro(codigo) {
-  return partida.retomarCronometro(codigo, () => encerrarPergunta(codigo).catch((erro) => console.error(erro)));
+  return partida.retomarCronometro(codigo, {
+    aoFechar: () => encerrarPergunta(codigo).catch((erro) => console.error(erro)),
+    aoAvancar: avancar(codigo)
+  });
 }
 
 async function abrirPerguntaDaSala(codigo, indice) {
@@ -1112,40 +1122,6 @@ async function desbanir(socket, { jogadorId }) {
 
   if (typeof jogadorId === "string") await salas.desbanir(socket.sala, jogadorId);
   enviar(socket, { tipo: "banidos", banidos: await salas.listarBanidos(socket.sala) });
-}
-
-/** O apresentador avança para a próxima pergunta. */
-async function proxima(socket) {
-  if (!exigirApresentador(socket)) return;
-
-  const codigo = socket.sala;
-  const { fase, indice } = await salas.lerPerguntaAberta(codigo);
-
-  // Só há "próxima" com a partida andando. Terminada, um "proxima"
-  // atrasado (o clique duplo, a tela de outra aba) reabriria uma
-  // pergunta depois do pódio.
-  if (fase !== "pergunta" && fase !== "resultado") {
-    return enviar(socket, {
-      tipo: "erro",
-      codigo: fase === "encerrada" ? "ja-terminou" : "nao-comecou",
-      mensagem: fase === "encerrada" ? "A partida já terminou" : "A partida ainda não começou"
-    });
-  }
-
-  // A pergunta no ar fecha sozinha: quando o tempo acaba ou quando
-  // todo mundo respondeu. Quem apresenta não a encerra antes — os
-  // pontos dependem do tempo de cada um, e cortar a pergunta tiraria
-  // tempo de quem ainda pensava (e, se ele joga, seria vantagem dele).
-  // Depois do resultado, avançar não muda o tempo de ninguém.
-  if (fase === "pergunta") {
-    return enviar(socket, {
-      tipo: "erro",
-      codigo: "pergunta-no-ar",
-      mensagem: "A pergunta fecha sozinha: quando o tempo acaba ou todo mundo responde."
-    });
-  }
-
-  await abrirPerguntaDaSala(codigo, indice + 1);
 }
 
 /** Um jogador dá nota ao quiz, depois do fim da partida. */

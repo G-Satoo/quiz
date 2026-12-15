@@ -30,8 +30,9 @@ tempo real.
   apresentar** ao montar a partida, para só conduzir — projetando
   para uma turma, por exemplo). Os outros entram pelo celular
   digitando o código da sala ou escolhendo-a na lista de salas
-  abertas. Cronômetro do servidor, bônus por acertos
-  seguidos e pódio no fim. Durante a pergunta, cada um vê quem está jogando — com
+  abertas. A partida anda sozinha: cronômetro do servidor, o
+  resultado de cada pergunta por 8 segundos (com a contagem até a
+  próxima), bônus por acertos seguidos e pódio no fim. Durante a pergunta, cada um vê quem está jogando — com
   o rosto de cada um, como no catálogo, e quem tem conta abre o
   cartãozinho do perfil — e quantos já responderam; dá para trocar de resposta até o tempo
   acabar (quando todo mundo já respondeu, a pergunta ainda fica 3
@@ -344,16 +345,17 @@ esperando a pergunta seguinte. Na sala de espera, ao contrário,
 quem fecha a aba some: ninguém quer um saguão cheio de gente que
 desistiu.
 
-**Com a partida andando, quem apresenta só bane.** Os pontos
-dependem do tempo de cada um, então ninguém corta o tempo dos outros:
+**A partida anda sozinha; quem apresenta só bane.** Os pontos
+dependem do tempo de cada um, então ninguém mexe no tempo dos outros:
 a pergunta fecha sozinha (quando o cronômetro acaba, ou 3 segundos
-depois de todo mundo responder), não há “Encerrar pergunta” nem
-“Encerrar partida” — quem apresenta e está na frente não termina a
-partida ali —, e a sala (quiz, acesso, limite) só muda entre uma
-partida e outra. “Próxima pergunta” continua, no resultado: a
-pergunta já fechou para todos, e avançar não muda o tempo de ninguém.
-Como ninguém mais fecha pergunta na mão, o servidor religa sozinho o
-cronômetro que um restart dele perdeu, quando alguém volta à sala.
+depois de todo mundo responder), o resultado fica 8 segundos na tela
+e a próxima abre — depois da última, o pódio. Não há “Encerrar
+pergunta”, “Próxima” nem “Encerrar partida” — quem apresenta e está
+na frente não termina a partida ali —, e a sala (quiz, acesso,
+limite) só muda entre uma partida e outra. Os dois relógios (fechar
+a pergunta, avançar do resultado) vivem no processo, e um restart do
+servidor os perde: ele os religa sozinho, pelo que está no Redis,
+quando alguém volta à sala.
 
 **Configurar a sala é HTTP; banir é WebSocket.** Mudar o quiz, o
 acesso ou o limite acontece uma vez e tem resposta — o erro (quiz
@@ -515,7 +517,6 @@ Mensagens são JSON com um campo `tipo`.
 | `{ tipo: "entrar", codigo, apelido, jogadorId?, senha? }` | o jogador (o id retoma o lugar numa reconexão; sala privada pede a senha) |
 | `{ tipo: "comecar" }` | o dono inicia a partida |
 | `{ tipo: "responder", alternativaId }` | o jogador responde (e quem apresenta, se também joga, pela mesma conexão) |
-| `{ tipo: "proxima" }` | o dono avança, depois do resultado (a pergunta no ar fecha sozinha) |
 | `{ tipo: "nova-partida" }` | depois do pódio, o dono chama todos de volta à sala de espera |
 | `{ tipo: "banir", jogadorId }` | o dono tira alguém da sala, e de vez |
 | `{ tipo: "desbanir", jogadorId }` | o dono desfaz um banimento |
@@ -530,7 +531,7 @@ Mensagens são JSON com um campo `tipo`.
 | `{ tipo: "pergunta", enunciado, alternativas, segundos }` | uma pergunta abriu (a quem volta à sala, também, com o tempo que sobra e `suaResposta`; a quem chegou no meio dela, com `espectador: true`) |
 | `{ tipo: "respondeu", quantos, total, fechaEm? }` | alguém respondeu; quando todo mundo já respondeu, vem `fechaEm` (segundos até a pergunta fechar) |
 | `{ tipo: "sua-resposta", acertou, ganhos, bonus, sequencia }` | o resultado daquele jogador, só para ele |
-| `{ tipo: "resultado", distribuicao, placar }` | a pergunta fechou |
+| `{ tipo: "resultado", distribuicao, placar, proximaEm }` | a pergunta fechou; a próxima (ou o pódio) vem sozinha em `proximaEm` segundos |
 | `{ tipo: "fim", placar }` | acabou a partida (e a sala volta para a espera) |
 | `{ tipo: "sala-de-espera" }` | o dono chamou todos para outra partida na mesma sala |
 | `{ tipo: "sala-atualizada", sala }` | o dono mudou a sala pelo painel (o quiz, o acesso, o limite) |

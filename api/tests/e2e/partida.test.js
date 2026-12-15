@@ -29,6 +29,7 @@ import { chromium } from "playwright";
 import { prepararBanco, limpar, encerrarConexoes } from "../ajuda/banco.js";
 import { criarCliente, subirServidor } from "../ajuda/servidor.js";
 import { MIN_PERGUNTAS } from "../../src/util/validacao.js";
+import { ritmo } from "../../src/tempo-real/partida.js";
 
 let servidor;
 let cliente;
@@ -47,6 +48,9 @@ before(async () => {
 // recusado.
 beforeEach(async () => {
   await limpar();
+  // A partida anda sozinha: o resultado fica esta pausa na tela. Aqui,
+  // o bastante para o navegador conferir o veredito antes da próxima.
+  ritmo.pausaResultadoMs = 1500;
 });
 
 after(async () => {
@@ -137,8 +141,7 @@ describe("uma partida pelas telas", () => {
         await celular.locator("#sequencia", { hasText: `${i + 1} seguidas` }).waitFor();
       }
 
-      await telao.locator("#tela-resultado").waitFor();
-      await telao.locator("#botao-proxima").click();
+      // Ninguém clica em nada: a próxima abre sozinha depois do resultado.
     }
 
     // ----- Fim: pódio nas duas telas -----
@@ -201,8 +204,7 @@ describe("uma partida pelas telas", () => {
     await celular.locator("#tela-resultado").waitFor();
     assert.equal(await celular.locator("#veredito").textContent(), "Acertou!");
 
-    // ----- Pergunta 2 no ar: chega alguém atrasado -----
-    await telao.locator("#botao-proxima").click();
+    // ----- Pergunta 2 no ar (abriu sozinha): chega alguém atrasado -----
     await celular.locator("#posicao", { hasText: "Pergunta 2 de" }).waitFor();
 
     // Chegou no meio da pergunta: vê a pergunta, mas só assiste a ela.
@@ -219,9 +221,10 @@ describe("uma partida pelas telas", () => {
     await telao.locator("#lista li", { hasText: "Dani" }).waitFor({ state: "attached" });
     assert.equal(await telao.locator("#total-jogadores").textContent(), "1");
 
-    // ----- Com a partida andando, o telão não encerra nada -----
-    // Nem a pergunta, nem a partida: os pontos dependem do tempo de cada um.
-    assert.equal(await telao.getByRole("button", { name: /Encerrar/ }).count(), 0);
+    // ----- Com a partida andando, o telão não controla nada -----
+    // Nem fecha a pergunta, nem avança, nem encerra: os pontos dependem
+    // do tempo de cada um, e a partida anda sozinha.
+    assert.equal(await telao.getByRole("button", { name: /Encerrar|Próxima/ }).count(), 0);
     // O "⚙ Sala" mostra só quem está na sala, para banir.
     await telao.locator("#tela-pergunta").getByRole("button", { name: "⚙ Sala" }).click();
     const painel = telao.locator("#janela-sala");
@@ -231,9 +234,9 @@ describe("uma partida pelas telas", () => {
     await telao.keyboard.press("Escape");
     await painel.waitFor({ state: "hidden" });
 
-    // ----- A partida vai até o fim -----
+    // ----- A partida vai até o fim, sozinha -----
     // Cada pergunta fecha quando todo mundo que pode responder responde
-    // (na 2, a Dani só assiste); o telão avança depois do resultado.
+    // (na 2, a Dani só assiste); depois do resultado, a próxima abre.
     for (let n = 2; n <= 10; n++) {
       await celular.locator("#posicao", { hasText: `Pergunta ${n} de` }).waitFor();
       await celular.locator("#alternativas li", { hasText: /^[A-F]Certa$/ }).click();
@@ -242,7 +245,6 @@ describe("uma partida pelas telas", () => {
         await atrasado.locator("#alternativas li", { hasText: /^[A-F]Errada$/ }).click();
       }
       await telao.locator("#titulo-resultado", { hasText: `Resultado da pergunta ${n}` }).waitFor();
-      await telao.locator("#botao-proxima").click();
     }
 
     // Pódio nas duas telas.
@@ -388,6 +390,7 @@ describe("uma partida pelas telas", () => {
   });
 
   it("dá para trocar de resposta, vê quem está jogando, e o placar só sai no fim", async () => {
+    ritmo.pausaResultadoMs = 8000; // o resultado fica na tela enquanto o teste o examina
     const dono = criarCliente(base);
     await dono.post("/api/usuarios", { nome: "Apresenta", email: "apresenta@exemplo.com", senha: "uma-senha-boa" });
     const { dados } = await dono.post("/api/quizzes", { titulo: "Quiz a dois", perguntas: perguntas() });
@@ -480,6 +483,10 @@ describe("uma partida pelas telas", () => {
       assert.equal(await pagina.locator("#tela-resultado .placar").count(), 0);
     }
 
+    // A partida anda sozinha: as telas contam até a próxima pergunta.
+    await ana.locator("#proxima-em", { hasText: /^Próxima pergunta em \d+ s$/ }).waitFor();
+    await telao.locator("#proxima-em", { hasText: /^Próxima pergunta em \d+ s$/ }).waitFor();
+
     // O telão também: qual era a certa, sem contar quantos escolheram cada uma.
     await telao.locator("#tela-resultado").waitFor();
     assert.equal(await telao.locator("#tela-resultado .placar").count(), 0);
@@ -493,6 +500,7 @@ describe("uma partida pelas telas", () => {
   });
 
   it("quem apresenta joga pelo telão, bane pelo ✕ e troca o quiz sem trocar o código", async () => {
+    ritmo.pausaResultadoMs = 8000; // o resultado fica na tela enquanto o teste o examina
     const dono = criarCliente(base);
     await dono.post("/api/usuarios", { nome: "Manda", email: "manda@exemplo.com", senha: "uma-senha-boa" });
     const ids = {};
