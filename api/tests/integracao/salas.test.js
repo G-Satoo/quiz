@@ -150,15 +150,14 @@ describe("POST /api/salas", () => {
     assert.match(resposta.dados.erro, new RegExp(`pelo menos ${MIN_PERGUNTAS}`));
   });
 
-  it("exige login para abrir sala", async () => {
-    // A sala tem um apresentador, e apresentador precisa ser
-    // alguém: é ele que o servidor reconhece ao reconectar.
+  it("sem conta, não abre sala de rascunho: só de quiz do catálogo", async () => {
+    // Rascunho é de uma conta; quem não tem conta apresenta o catálogo.
     const sala = await criarSala();
 
     cliente.esquecerCookie();
-    const resposta = await cliente.post("/api/salas", { quiz_id: sala.quizId });
+    const resposta = await cliente.post("/api/salas", { quiz_id: sala.quizId, apelido: "Visitante", senha: SENHA_SALA });
 
-    assert.equal(resposta.status, 401);
+    assert.equal(resposta.status, 404);
   });
 
   it("guarda a sala no Redis com prazo de validade", async () => {
@@ -805,5 +804,52 @@ describe("lotação da sala", () => {
     volta.enviar({ tipo: "entrar", codigo: sala.codigo, apelido: "Ana", jogadorId: voce.id });
     assert.equal((await volta.esperar("bem-vindo")).voce.retomou, true);
     await volta.esperar("pergunta");
+  });
+});
+
+// ============================================================
+// Abrir sala sem conta
+//
+// Quem só quer juntar os amigos não precisa se cadastrar: abre a
+// sala com um apelido e recebe a CHAVE dela, que identifica a tela
+// de apresentar (no WebSocket e ao configurar a sala).
+// ============================================================
+
+describe("abrir sala sem conta", () => {
+  it("abre com um apelido, apresenta pela chave e configura pela chave", async () => {
+    const { quizId } = await salaComAcesso({ publica: true });
+    cliente.esquecerCookie();
+
+    const semApelido = await cliente.post("/api/salas", { quiz_id: quizId });
+    assert.equal(semApelido.status, 400);
+
+    const { status, dados } = await cliente.post("/api/salas", { quiz_id: quizId, apelido: "Visitante" });
+    assert.equal(status, 201);
+    assert.ok(dados.chave, "quem abre recebe a chave");
+    const codigo = dados.sala.codigo;
+
+    // Sem a chave certa, a tela não assume a sala.
+    const intrusa = await abrir();
+    intrusa.enviar({ tipo: "apresentar", codigo, chave: "chave-inventada" });
+    assert.equal((await intrusa.esperar("erro")).codigo, "nao-autorizado");
+
+    // Com a chave, assume — e joga com o apelido que escolheu.
+    const telao = await abrir();
+    telao.enviar({ tipo: "apresentar", codigo, chave: dados.chave });
+    const bemVindo = await telao.esperar("bem-vindo");
+    assert.deepEqual(bemVindo.jogadores.map((j) => j.apelido), ["Visitante"]);
+    assert.equal(bemVindo.jogadores[0].usuarioId, undefined, "sem conta, sem perfil");
+
+    // O lobby não mostra o nome de quem apresenta sem conta.
+    const { salas: noLobby } = await lobby();
+    assert.equal(noLobby.find((s) => s.codigo === codigo).apresentador, null);
+
+    // Configurar: sem a chave, não; com ela, no cabeçalho, sim.
+    assert.equal((await cliente.patch(`/api/salas/${codigo}`, { limite: 5 })).status, 401);
+    const errada = await cliente.patch(`/api/salas/${codigo}`, { limite: 5 }, { "X-Chave-Sala": "outra" });
+    assert.equal(errada.status, 403);
+    const certa = await cliente.patch(`/api/salas/${codigo}`, { limite: 5 }, { "X-Chave-Sala": dados.chave });
+    assert.equal(certa.status, 200);
+    assert.equal(certa.dados.sala.limite, 5);
   });
 });

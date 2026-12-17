@@ -164,12 +164,12 @@
         <h2 id="titulo-janela-sala">Configurar sala</h2>
         <button type="button" class="discreto icone" id="fechar-sala" aria-label="Fechar">✕</button>
       </div>
-      <p class="subtitulo" id="subtitulo-janela-sala">O código continua o mesmo: quem está na sala fica nela.</p>
+      <p class="subtitulo" id="subtitulo-janela-sala">Mesmo código: quem está na sala continua nela.</p>
 
       <!-- Com a partida andando, nada disto aparece: quem apresenta só bane. -->
-      <div id="config-ajustes">
-      <fieldset class="secao-sala" id="secao-quiz">
-        <legend>Quiz</legend>
+      <div id="config-ajustes" class="montar-partida">
+      <div class="grupo-escolha" id="secao-quiz">
+        <span class="rotulo-escolha">Quiz</span>
         <div class="quiz-escolhido">
           <strong id="config-titulo"></strong>
           <button type="button" class="discreto" id="botao-trocar-quiz">Trocar de quiz</button>
@@ -181,48 +181,74 @@
           <ul class="lista-quiz-sala" id="lista-quiz-sala"></ul>
         </div>
 
-        <label class="opcao-acesso opcao-jogar">
-          <input type="checkbox" id="config-joga">
-          <span><strong>Eu também jogo</strong> — respondo aqui no telão e entro no placar. Desligado, só apresento.</span>
-        </label>
-
-        <div class="campos-partida">
+        <div class="resumo-partida">
+          <span class="estimativa-partida" id="config-resumo-partida"></span>
+          <button type="button" class="link-ajustar" id="config-ajustar-partida" aria-expanded="false"
+                  aria-controls="config-campos-partida">Ajustar</button>
+        </div>
+        <div class="campos-partida escondido" id="config-campos-partida">
           <div>
             <label for="config-quantidade">Perguntas</label>
             <input id="config-quantidade" type="number" inputmode="numeric" min="10" step="1">
           </div>
           <div>
-            <label for="config-segundos">Segundos por pergunta</label>
+            <label for="config-segundos">Segundos cada</label>
             <input id="config-segundos" type="number" inputmode="numeric" min="10" max="300" step="1"
-                   placeholder="Cada uma com o seu">
+                   placeholder="O de cada uma">
           </div>
         </div>
-      </fieldset>
+      </div>
 
-      <fieldset class="secao-sala acesso-partida">
-        <legend>Quem pode entrar</legend>
-        <label class="opcao-acesso" id="config-opcao-publica">
-          <input type="radio" name="config-acesso" value="publica">
-          <span><strong>Pública</strong> — aparece no lobby, e qualquer pessoa entra</span>
-        </label>
-        <label class="opcao-acesso">
-          <input type="radio" name="config-acesso" value="privada">
-          <span><strong>Privada</strong> — só entra quem tiver a senha</span>
-        </label>
+      <div class="grupo-escolha" role="radiogroup" aria-label="Você">
+        <span class="rotulo-escolha">Você</span>
+        <div class="opcoes-cartao">
+          <label class="opcao-cartao">
+            <input type="radio" name="config-papel" value="jogar" id="config-joga">
+            <span class="icone-opcao" aria-hidden="true">🎮</span>
+            <strong>Jogo também</strong>
+            <small>Respondo no telão</small>
+          </label>
+          <label class="opcao-cartao">
+            <input type="radio" name="config-papel" value="apresentar">
+            <span class="icone-opcao" aria-hidden="true">📺</span>
+            <strong>Só apresento</strong>
+            <small>Para projetar</small>
+          </label>
+        </div>
+      </div>
+
+      <fieldset class="grupo-escolha">
+        <legend class="rotulo-escolha">Quem entra</legend>
+        <div class="opcoes-cartao">
+          <label class="opcao-cartao" id="config-opcao-publica">
+            <input type="radio" name="config-acesso" value="publica">
+            <span class="icone-opcao" aria-hidden="true">🔓</span>
+            <strong>Pública</strong>
+            <small>Aparece no lobby</small>
+          </label>
+          <label class="opcao-cartao">
+            <input type="radio" name="config-acesso" value="privada">
+            <span class="icone-opcao" aria-hidden="true">🔒</span>
+            <strong>Privada</strong>
+            <small>Só com senha</small>
+          </label>
+        </div>
         <div class="campo-senha-sala escondido" id="config-campo-senha">
-          <label for="config-senha" id="rotulo-config-senha">Senha da sala</label>
           <input id="config-senha" type="text" maxlength="40" autocomplete="off"
-                 placeholder="Pelo menos 4 caracteres">
+                 placeholder="Senha da sala (4 ou mais letras)" aria-label="Senha da sala">
         </div>
         <p class="dica-acesso escondido" id="config-dica-acesso"></p>
+      </fieldset>
 
+      <details class="mais-opcoes" id="config-mais-opcoes">
+        <summary>Mais opções</summary>
         <div class="campo-limite-sala">
           <label for="config-limite">Máximo de jogadores</label>
           <input id="config-limite" type="number" inputmode="numeric" min="2" max="200" step="1"
-                 placeholder="Até 200">
-          <p class="dica-acesso">Ninguém é tirado da sala por isso: o limite vale para quem chegar.</p>
+                 placeholder="Sem limite (até 200)">
+          <p class="dica-acesso">Vale para quem chegar: ninguém sai por isso.</p>
         </div>
-      </fieldset>
+      </details>
 
       <div id="erro-sala" class="erro escondido" role="alert"></div>
       <button type="submit" class="largo" id="botao-salvar-sala">Salvar</button>
@@ -404,6 +430,8 @@
       <!-- O ✕ de cada um é banir: tira da sala e não deixa voltar. -->
       <ul class="jogadores" id="lista"></ul>
       <div id="ninguem" class="vazio">Ninguém ainda. Projete esta tela e espere.</div>
+
+      <button type="button" class="discreto botao-sair-sala" data-sair-da-sala>Sair da sala</button>
     </section>
 
     <!-- 4. Pergunta no ar -->
@@ -468,9 +496,9 @@
       <div style="display:flex;gap:12px;flex-wrap:wrap;margin-top:24px">
         <button type="button" id="botao-nova-partida">Nova partida nesta sala</button>
         <button type="button" class="discreto" data-configurar="quiz">Trocar de quiz</button>
-        <button class="discreto" onclick="location.reload()">
-          Voltar ao início
-        </button>
+        <!-- Sair passa a sala para quem chegou primeiro entre os
+             jogadores com conta; sem ninguém assim, ela fecha. -->
+        <button type="button" class="discreto" data-sair-da-sala>Sair da sala</button>
       </div>
       <p class="proximo-quiz" id="proximo-quiz"></p>
     </section>
@@ -492,7 +520,7 @@
 import { criarConexao, pintarEstado } from "./conexao.js";
 import { artePorCategoria, coresDaCategoria } from "./capas.js";
 import { SEM_AUTOR, montarAvatar, montarAvatarSemRosto } from "./avatar.js";
-import { confirmar, confirmarCopia } from "./confirmar.js";
+import { avisar, confirmar, confirmarCopia } from "./confirmar.js";
 import { vigiarNome } from "./nome-livre.js";
 import { montarPodio } from "./podio.js";
 import { chipsDoQuiz } from "./info-card.js";
@@ -530,13 +558,16 @@ let eu = null;
 let pendencia = null;
 
 let codigoSala = null;
+// A chave da sala: o que reconhece esta tela como a de quem apresenta
+// (sem conta, é o único jeito; com conta, a conta também serve).
+let chaveSala = null;
 let jogadoresNaSala = 0;
 let cronometro = null;
 
-async function pedir(metodo, caminho, corpo) {
+async function pedir(metodo, caminho, corpo, cabecalhos = {}) {
   const resposta = await fetch(caminho, {
     method: metodo,
-    headers: corpo ? { "Content-Type": "application/json" } : {},
+    headers: { ...(corpo ? { "Content-Type": "application/json" } : {}), ...cabecalhos },
     body: corpo ? JSON.stringify(corpo) : undefined
   });
 
@@ -590,6 +621,7 @@ async function identificar() {
     abrirModeracao({ aoMudar: pintarSeloFila });
   }
   atenderPedidoDeApresentar();
+  atenderRetomada();
 }
 
 function desenharConta() {
@@ -900,6 +932,8 @@ function atenderPedidoDeApresentar() {
     if (acesso) {
       configuracao.publica = acesso.publica === true;
       if (acesso.senha) configuracao.senha = acesso.senha;
+      // Sem conta: o apelido com que quem apresenta aparece na sala.
+      if (acesso.apelido) configuracao.apelido = acesso.apelido;
     }
   } catch {}
 
@@ -1203,14 +1237,9 @@ $("voltar-catalogo").addEventListener("click", (evento) => {
   mostrar("quizzes");
 });
 
+// Sem conta também se monta um quiz: o editor avisa que ele não fica
+// salvo, e pede a conta na hora de salvar (ou de sair).
 function novoQuiz() {
-  if (!eu) {
-    return pedirConta(
-      "Crie uma conta ou entre para fazer o seu quiz.",
-      () => (location.href = "editor.html"),
-      { criar: true }
-    );
-  }
   location.href = "editor.html";
 }
 
@@ -1984,24 +2013,17 @@ function montarCapa(capa, quiz, grande) {
 }
 
 async function abrirSala(quizId, botao, configuracao = {}) {
-  // A sala tem um apresentador, e apresentador precisa ser
-  // alguém: é ele que o servidor reconhece ao reconectar, e sem
-  // isso qualquer um assumiria o controle de uma partida em
-  // andamento. Daí o login aqui — não por ser dono do quiz, que
-  // apresentar não exige.
-  if (!eu) {
-    return pedirConta(
-      "Entre para abrir uma sala e apresentar.",
-      () => abrirSala(quizId, botao, configuracao)
-    );
-  }
-
+  // Sem conta também abre: o servidor devolve a CHAVE da sala, que é
+  // o que reconhece esta tela como a de quem apresenta (ao reconectar,
+  // ao recarregar). Com conta, a conta também serve.
   botao.disabled = true;
 
   try {
-    const { sala } = await pedir("POST", "/api/salas", { quiz_id: quizId, ...configuracao });
+    const { sala, chave } = await pedir("POST", "/api/salas", { quiz_id: quizId, ...configuracao });
 
     codigoSala = sala.codigo;
+    chaveSala = chave ?? null;
+    guardarSalaApresentada(sala.codigo, chaveSala);
     $("codigo").textContent = sala.codigo;
     aplicarSala(sala);
 
@@ -2019,10 +2041,105 @@ function abrirConexao() {
     // Roda a cada conexão, inclusive nas reconexões: é o que faz
     // o apresentador reassumir a sala sozinho depois de uma
     // queda, sem precisar recarregar a página.
-    aoAbrir: () => conexao.enviar({ tipo: "apresentar", codigo: codigoSala }),
+    aoAbrir: () => conexao.enviar({ tipo: "apresentar", codigo: codigoSala, chave: chaveSala ?? undefined }),
     aoReceber: tratar,
     aoMudarEstado: (estado) => pintarEstado($("estado"), estado)
   });
+}
+
+// ============================================================
+// Voltar à sala que se apresenta
+//
+// A sala que esta aba apresenta fica guardada na aba (sessionStorage):
+// recarregar o telão — o F5 sem querer, a página que travou — volta
+// para ela, em vez de largar a sala sem ninguém apresentando. E quem
+// recebe a sala (quem apresentava saiu) chega aqui pelo celular, com
+// ?sala=CODIGO&assumiu=1.
+// ============================================================
+
+const SALA_APRESENTADA = "quiz-apresentando";
+
+function guardarSalaApresentada(codigo, chave) {
+  try { sessionStorage.setItem(SALA_APRESENTADA, JSON.stringify({ codigo, chave: chave ?? null })); } catch {}
+}
+
+function lerSalaApresentada() {
+  try { return JSON.parse(sessionStorage.getItem(SALA_APRESENTADA) ?? "null"); } catch { return null; }
+}
+
+function esquecerSalaApresentada() {
+  try { sessionStorage.removeItem(SALA_APRESENTADA); } catch {}
+}
+
+function atenderRetomada() {
+  // Abrir uma sala nova (vindo da página do quiz) tem a vez.
+  if (pedidoDeApresentar) return;
+
+  const guardada = lerSalaApresentada();
+  const codigo = (parametrosDaUrl.get("sala") ?? guardada?.codigo ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6);
+  if (!codigo) return;
+
+  // A chave vale só para a sala dela (quem herda a sala a recebe junto).
+  const chave = guardada?.codigo === codigo ? guardada.chave : null;
+  const assumiu = parametrosDaUrl.get("assumiu") === "1";
+  const temporario = parametrosDaUrl.get("aviso") === "temporario";
+  if (parametrosDaUrl.has("sala")) history.replaceState(null, "", "index.html");
+
+  // Sem a chave e sem conta, não há como provar que esta tela apresenta.
+  if (!eu && !chave) return pedirConta("Entre para apresentar a sala.", () => retomarSala(codigo, { assumiu }));
+  retomarSala(codigo, { assumiu, chave, temporario });
+}
+
+function retomarSala(codigo, { assumiu = false, chave = null, temporario = false } = {}) {
+  codigoSala = codigo;
+  chaveSala = chave;
+  guardarSalaApresentada(codigo, chave);
+  $("codigo").textContent = codigo;
+  // A espera, até o servidor dizer onde a sala está: com a partida
+  // andando, a pergunta (ou o resultado) chega logo depois do bem-vindo.
+  mostrar("espera");
+  abrirConexao();
+
+  if (assumiu) {
+    avisar({
+      titulo: "A sala agora é sua",
+      texto: "Quem apresentava saiu, e você passa a conduzir a sala. Você continua jogando, com os seus pontos."
+    });
+  }
+
+  // Vindo do editor, com o quiz montado na hora (sem conta).
+  if (temporario) {
+    avisar({
+      titulo: "Sala aberta com o seu quiz",
+      texto: "Ele não fica salvo: some quando a sala fechar, e as partidas não entram no ranking. " +
+        "Para guardá-lo, crie uma conta no editor. Seus amigos entram com o código e a senha da sala."
+    });
+  }
+}
+
+/** Sair de propósito: a sala passa adiante na hora (ou fecha, sem ninguém para recebê-la). */
+async function sairDaSala() {
+  const sim = await confirmar({
+    titulo: "Sair da sala?",
+    texto: "Ela passa para quem chegou primeiro entre os jogadores com conta. Sem ninguém assim, a sala fecha.",
+    sim: "Sair da sala",
+    nao: "Ficar"
+  });
+  if (!sim) return;
+
+  // Sem conexão (caiu agora), sai do mesmo jeito: em 30 segundos a
+  // sala passa adiante sozinha.
+  if (!conexao?.enviar({ tipo: "deixar-sala" })) irParaOCatalogo();
+}
+
+function irParaOCatalogo() {
+  esquecerSalaApresentada();
+  conexao?.encerrar();
+  location.replace("index.html");
+}
+
+for (const botao of document.querySelectorAll("[data-sair-da-sala]")) {
+  botao.addEventListener("click", sairDaSala);
 }
 
 /** No telão, quem pode entrar nesta sala — o mesmo selo do lobby. */
@@ -2073,7 +2190,8 @@ function aplicarSala(sala) {
 function descreverPartida(sala) {
   const perguntas = sala.perguntas ? `${sala.perguntas} perguntas` : "todas as perguntas";
   const tempo = sala.segundos ? `${sala.segundos} s cada` : "cada uma com o seu tempo";
-  return `${perguntas} · ${tempo}`;
+  // Montado na hora, sem conta: some com a sala.
+  return `${perguntas} · ${tempo}${sala.temporario ? " · não fica salvo" : ""}`;
 }
 
 /** Com a partida andando, o quiz não muda (o resto, sim). */
@@ -2131,15 +2249,18 @@ function abrirConfiguracao({ trocarQuiz = false } = {}) {
   $("config-quantidade").max = salaAtual.disponiveis ?? "";
   $("config-quantidade").value = salaAtual.perguntas ?? "";
   $("config-segundos").value = salaAtual.segundos ?? "";
-  $("config-joga").checked = salaAtual.apresentadorJoga;
+  document.querySelector(`input[name="config-papel"][value="${salaAtual.apresentadorJoga ? "jogar" : "apresentar"}"]`).checked = true;
   $("escolher-quiz").classList.add("escondido");
+  mostrarAjusteConfig(false);
+  resumirPartidaConfig();
+  $("config-mais-opcoes").open = false;
 
   // Com a partida andando, o painel é só a lista: dá para banir, e mais nada.
   $("config-ajustes").classList.toggle("escondido", andando);
   $("titulo-janela-sala").textContent = andando ? "Quem está na sala" : "Configurar sala";
   $("subtitulo-janela-sala").textContent = andando
-    ? "Com a partida andando, dá só para banir. O quiz, o acesso e o limite mudam entre uma partida e outra."
-    : "O código continua o mesmo: quem está na sala fica nela.";
+    ? "Com a partida andando, dá só para banir. O resto muda entre uma partida e outra."
+    : "Mesmo código: quem está na sala continua nela.";
 
   radioAcesso(salaAtual.publica ? "publica" : "privada").checked = true;
   $("config-senha").value = "";
@@ -2173,15 +2294,37 @@ function atualizarAcessoConfig() {
   $("config-campo-senha").classList.toggle("escondido", !privada);
   // Já é privada: a senha de agora continua, a não ser que venha outra.
   const temSenha = salaAtual.temSenha && !salaAtual.publica;
-  $("rotulo-config-senha").textContent = privada && temSenha
-    ? "Nova senha (em branco, continua a de agora)"
-    : "Senha da sala";
+  $("config-senha").placeholder = privada && temSenha
+    ? "Nova senha (vazio: fica a atual)"
+    : "Senha da sala (4 ou mais letras)";
 
-  $("config-dica-acesso").textContent = foraDoCatalogo
-    ? "Este quiz não está no catálogo, então a sala é privada, com senha. No lobby ele aparece sem o título."
-    : "";
+  $("config-dica-acesso").textContent = foraDoCatalogo ? "Fora do catálogo: só sala privada." : "";
   $("config-dica-acesso").classList.toggle("escondido", !foraDoCatalogo);
 }
+
+// ----- A partida: o resumo, e os números atrás do "Ajustar" -----
+
+function resumirPartidaConfig() {
+  const quantidade = $("config-quantidade").value.trim() || quizEscolhido?.perguntas;
+  const segundos = $("config-segundos").value.trim();
+  $("config-resumo-partida").textContent = [
+    quantidade ? `${quantidade} perguntas` : "todas as perguntas",
+    segundos ? `${segundos} s cada` : "tempo de cada uma"
+  ].join(" · ");
+}
+
+function mostrarAjusteConfig(mostrar) {
+  $("config-campos-partida").classList.toggle("escondido", !mostrar);
+  $("config-ajustar-partida").setAttribute("aria-expanded", String(mostrar));
+  $("config-ajustar-partida").textContent = mostrar ? "Fechar" : "Ajustar";
+}
+
+$("config-ajustar-partida").addEventListener("click", () => {
+  const abrir = $("config-campos-partida").classList.contains("escondido");
+  mostrarAjusteConfig(abrir);
+  if (abrir) $("config-quantidade").focus();
+});
+for (const id of ["config-quantidade", "config-segundos"]) $(id).addEventListener("input", resumirPartidaConfig);
 
 for (const opcao of document.querySelectorAll('input[name="config-acesso"]')) {
   opcao.addEventListener("change", atualizarAcessoConfig);
@@ -2276,6 +2419,7 @@ function escolherQuiz(quiz) {
   $("config-quantidade").value = quiz.perguntas;
   $("config-segundos").value = "";
   $("escolher-quiz").classList.add("escondido");
+  resumirPartidaConfig();
   atualizarAcessoConfig();
   $("botao-trocar-quiz").focus();
 }
@@ -2327,12 +2471,16 @@ $("formulario-sala").addEventListener("submit", async (evento) => {
   $("botao-salvar-sala").disabled = true;
 
   try {
-    const { sala } = await pedir("PATCH", `/api/salas/${codigoSala}`, corpo);
+    const { sala } = await pedir("PATCH", `/api/salas/${codigoSala}`, corpo,
+      chaveSala ? { "X-Chave-Sala": chaveSala } : {});
     aplicarSala(sala);
     janelaSala.close();
   } catch (erro) {
     $("erro-sala").textContent = erro.message;
     $("erro-sala").classList.remove("escondido");
+    // O que precisa mudar fica à vista: os números da partida, ou o limite.
+    if (/pergunta|segundo/i.test(erro.message)) mostrarAjusteConfig(true);
+    if (/jogadores/i.test(erro.message)) $("config-mais-opcoes").open = true;
   } finally {
     $("botao-salvar-sala").disabled = false;
   }
@@ -2403,6 +2551,8 @@ function tratar(mensagem) {
     meuJogadorId = mensagem.voce?.id ?? null;
     aplicarSala(mensagem.sala);
     banidos = mensagem.banidos ?? [];
+    // Voltou e a partida que estava na tela já acabou: a sala está na espera.
+    if (mensagem.sala.fase === "aguardando" && partidaAndando()) mostrar("espera");
     return tratar({ tipo: "jogadores", jogadores: mensagem.jogadores ?? [] });
   }
 
@@ -2476,8 +2626,21 @@ function tratar(mensagem) {
 
   if (mensagem.tipo === "sala-encerrada") {
     pararCronometro();
+    esquecerSalaApresentada();
     alert("A sala foi encerrada.");
-    location.reload();
+    location.replace("index.html");
+    return;
+  }
+
+  // Saiu de propósito ("Sair da sala"): a sala já passou adiante.
+  if (mensagem.tipo === "saiu-da-sala") return irParaOCatalogo();
+
+  // Voltar a uma sala que não existe mais, ou que passou para outra
+  // pessoa (saiu e demorou a voltar): de volta ao catálogo, com o motivo.
+  if (mensagem.tipo === "erro" && ["sala-inexistente", "nao-autorizado"].includes(mensagem.codigo)) {
+    pararCronometro();
+    esquecerSalaApresentada();
+    avisar({ titulo: "Você não apresenta mais esta sala", texto: mensagem.mensagem }).then(() => location.replace("index.html"));
     return;
   }
 

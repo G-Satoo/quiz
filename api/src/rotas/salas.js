@@ -14,10 +14,12 @@
 import { Router } from "express";
 
 import { pool } from "../../db/pool.js";
-import { exigirLogin, loginOpcional } from "../middlewares/autenticacao.js";
+import { loginOpcional } from "../middlewares/autenticacao.js";
 import { limitar } from "../middlewares/limite.js";
 import { gerarCodigo, normalizarCodigo } from "../util/codigo.js";
-import { lerInteiro, MIN_PERGUNTAS, MIN_SEGUNDOS, MAX_SEGUNDOS } from "../util/validacao.js";
+import {
+  lerInteiro, MIN_PERGUNTAS, MIN_SEGUNDOS, MAX_SEGUNDOS, validarTitulo, validarPerguntas
+} from "../util/validacao.js";
 import { conferirSenha, gerarHash } from "../servicos/senha.js";
 import * as salas from "../tempo-real/salas.js";
 import { anunciarMudancaNaSala, resumoDaSala, sincronizarApresentador } from "../tempo-real/servidor-ws.js";
@@ -35,7 +37,8 @@ const router = Router();
  *   - o código de sala privada (ele entra direto, sem senha);
  *   - o título de quiz fora do catálogo (a moderação não viu);
  *   - o nome de quem apresenta, se a pessoa escolheu ser anônima;
- *   - sala cujo apresentador saiu (ela vai fechar) ou que já terminou.
+ *   - sala sem ninguém apresentando agora (quem apresentava saiu: ela
+ *     passa para outra pessoa ou fecha) ou que já terminou.
  */
 router.get(
   "/",
@@ -216,34 +219,59 @@ router.get(
 
 /**
  * POST /api/salas
- * body: { quiz_id }
+ * body: { quiz_id, apelido? }   ou   { quiz: { titulo, perguntas }, apelido?, senha }
  *
  * Abre uma sala para um quiz do catálogo.
  *
- * Pede login — a sala tem um apresentador, que precisa ser
- * alguém — mas não pede ser dono do quiz. Com o catálogo
- * público, exigir posse aqui deixaria a maior parte da vitrine
- * com um botão que só dá erro.
+ * Não pede conta: quem só quer juntar os amigos não precisa se
+ * cadastrar. Quem abre recebe a CHAVE da sala, que a tela de
+ * apresentar usa para se identificar (com conta, a conta também
+ * serve). Sem conta, a pessoa diz o apelido com que aparece na sala,
+ * e só apresenta quizzes do catálogo — rascunho é de uma conta.
+ *
+ * Também não pede ser dono do quiz. Com o catálogo público, exigir
+ * posse aqui deixaria a maior parte da vitrine com um botão que só
+ * dá erro.
+ *
+ * QUIZ NA HORA: no lugar de quiz_id, o quiz inteiro (`quiz`), montado
+ * no editor por quem não tem conta. Ele não vai para o banco: fica
+ * com a sala, no Redis, e some com ela — e a partida não grava
+ * resultado. Como ninguém da moderação o viu, a sala é privada, com
+ * senha (a regra dos rascunhos). Salvar o quiz é só com conta.
  *
  * Apresentar não muda o quiz: lê as perguntas e conta uma
  * abertura. O que muda conteúdo continua trancado no dono.
  */
 router.post(
   "/",
-  exigirLogin,
-  limitar({ nome: "criar-sala", max: 30, janela: 60 * 60, chave: (req) => req.usuarioId }),
+  loginOpcional,
+  // Sem conta, o limite é por endereço.
+  limitar({ nome: "criar-sala", max: 30, janela: 60 * 60, chave: (req) => req.usuarioId ?? req.ip }),
   async (req, res, next) => {
     try {
-      const quizId = lerInteiro(req.body?.quiz_id, {
-        padrao: null,
-        minimo: 1,
-        maximo: 2147483647
-      });
+      const temporario = req.body?.quiz_id === undefined && req.body?.quiz !== undefined;
+      let quizId = null;
+      let quiz;
+      let quizTemporario = null;
 
-      if (quizId === null) return res.status(400).json({ erro: "Informe o quiz" });
+      if (temporario) {
+        const lido = lerQuizTemporario(req.body.quiz);
+        if (lido.erro) return res.status(400).json({ erro: lido.erro });
+        quizTemporario = lido.perguntas;
+        quiz = { titulo: lido.titulo, publicado: false, perguntas: lido.perguntas.length };
+      } else {
+        quizId = lerInteiro(req.body?.quiz_id, {
+          padrao: null,
+          minimo: 1,
+          maximo: 2147483647
+        });
 
-      const { quiz, status, erro: erroQuiz } = await lerQuizApresentavel(quizId, req.usuarioId);
-      if (erroQuiz) return res.status(status).json({ erro: erroQuiz });
+        if (quizId === null) return res.status(400).json({ erro: "Informe o quiz" });
+
+        const lido = await lerQuizApresentavel(quizId, req.usuarioId ?? null);
+        if (lido.erro) return res.status(lido.status).json({ erro: lido.erro });
+        quiz = lido.quiz;
+      }
 
       // A partida do jeito que o apresentador montou: quantas
       // perguntas e quantos segundos cada. Os dois são opcionais —
@@ -261,29 +289,46 @@ router.post(
       const { apresentadorJoga, erro: erroJoga } = lerApresentadorJoga(req.body, true);
       if (erroJoga) return res.status(400).json({ erro: erroJoga });
 
+      // Sem conta, o nome com que quem apresenta aparece na sala.
+      let apelido = null;
+      if (!req.usuarioId) {
+        apelido = typeof req.body?.apelido === "string" ? req.body.apelido.trim() : "";
+        if (apelido.length < 2 || apelido.length > 20) {
+          return res.status(400).json({ erro: "Escolha um apelido de 2 a 20 letras para aparecer na sala." });
+        }
+      }
+
       // Conta o acesso só com o pedido conferido: um pedido recusado
       // (tempo fora da faixa, sala privada sem senha) não abriu sala.
       if (quiz.publicado) await contarAbertura(quizId);
+
+      const { chave, hash } = salas.novaChave();
 
       const codigo = await sortearCodigoLivre({
         quizId,
         quantidade,
         segundos,
-        apresentadorId: req.usuarioId,
+        apresentadorId: req.usuarioId ?? null,
+        chaveHash: hash,
+        apresentadorApelido: apelido,
         titulo: quiz.titulo,
         publica,
         senhaHash: senha ? await gerarHash(senha) : null,
         noCatalogo: quiz.publicado,
         limite,
         disponiveis: quiz.perguntas,
-        apresentadorJoga
+        apresentadorJoga,
+        quizTemporario
       });
 
       res.status(201).json({
+        // Só quem abriu recebe: é ela que reconhece a tela de apresentar.
+        chave,
         sala: {
           codigo,
           titulo: quiz.titulo,
           quizId,
+          temporario,
           noCatalogo: quiz.publicado,
           publica,
           temSenha: Boolean(senha),
@@ -323,11 +368,15 @@ router.post(
  * As mesmas regras de abrir a sala: quiz fora do catálogo só em sala
  * privada, sala privada sempre com senha. Privada que continua
  * privada mantém a senha se não vier outra.
+ *
+ * Quem apresenta se identifica pela conta ou pela chave da sala, no
+ * cabeçalho X-Chave-Sala (no corpo ela ficaria nos logs de quem
+ * registra pedidos; na URL, no histórico).
  */
 router.patch(
   "/:codigo",
-  exigirLogin,
-  limitar({ nome: "mudar-sala", max: 120, janela: 60 * 60, chave: (req) => req.usuarioId }),
+  loginOpcional,
+  limitar({ nome: "mudar-sala", max: 120, janela: 60 * 60, chave: (req) => req.usuarioId ?? req.ip }),
   async (req, res, next) => {
     try {
       const codigo = normalizarCodigo(req.params.codigo);
@@ -335,8 +384,10 @@ router.patch(
 
       const sala = await salas.ler(codigo);
       if (!sala) return res.status(404).json({ erro: "Sala não encontrada" });
-      if (sala.apresentadorId !== req.usuarioId) {
-        return res.status(403).json({ erro: "Esta sala não é sua" });
+      const pelaConta = Boolean(req.usuarioId) && sala.apresentadorId === req.usuarioId;
+      const pelaChave = salas.conferirChave(req.get("x-chave-sala"), sala.chaveApresentador);
+      if (!pelaConta && !pelaChave) {
+        return res.status(req.usuarioId || req.get("x-chave-sala") ? 403 : 401).json({ erro: "Esta sala não é sua" });
       }
 
       if (sala.fase !== "aguardando") {
@@ -353,13 +404,20 @@ router.patch(
       let noCatalogo = sala.noCatalogo;
 
       if (veio("quiz_id") || veio("quantidade") || veio("segundos")) {
+        // O quiz temporário fica como está (só muda quantas e quantos
+        // segundos), a não ser que venha outro quiz no lugar dele.
+        const fica = !veio("quiz_id") && sala.temporario;
         const quizId = veio("quiz_id")
           ? lerInteiro(corpo.quiz_id, { padrao: null, minimo: 1, maximo: 2147483647 })
           : sala.quizId;
-        if (quizId === null) return res.status(400).json({ erro: "Informe o quiz" });
+        if (quizId === null && !fica) return res.status(400).json({ erro: "Informe o quiz" });
 
-        const { quiz, status, erro: erroQuiz } = await lerQuizApresentavel(quizId, req.usuarioId);
-        if (erroQuiz) return res.status(status).json({ erro: erroQuiz });
+        let quiz = { titulo: sala.titulo, publicado: false, perguntas: sala.disponiveis };
+        if (!fica) {
+          const lido = await lerQuizApresentavel(quizId, req.usuarioId ?? null);
+          if (lido.erro) return res.status(lido.status).json({ erro: lido.erro });
+          quiz = lido.quiz;
+        }
 
         const trocou = quizId !== sala.quizId;
         const { quantidade, segundos, erro: erroConfig } = lerConfiguracao(
@@ -371,14 +429,17 @@ router.patch(
         );
         if (erroConfig) return res.status(400).json({ erro: erroConfig });
 
-        Object.assign(campos, {
-          quizId,
-          titulo: quiz.titulo,
-          noCatalogo: quiz.publicado,
-          quantidade,
-          segundos,
-          disponiveis: quiz.perguntas
-        });
+        Object.assign(campos, { quantidade, segundos });
+        if (!fica) {
+          Object.assign(campos, {
+            quizId,
+            titulo: quiz.titulo,
+            noCatalogo: quiz.publicado,
+            disponiveis: quiz.perguntas,
+            // Trocou o quiz temporário por um de verdade: ele sai de cena.
+            temporario: false
+          });
+        }
         noCatalogo = quiz.publicado;
       }
 
@@ -442,6 +503,30 @@ router.patch(
     }
   }
 );
+
+/**
+ * O quiz montado na hora (sem conta), conferido com as mesmas regras
+ * de salvar um quiz, já no formato da partida: { titulo, perguntas }
+ * ou { erro }. Só as ativas; os ids são da sala (não há banco).
+ */
+function lerQuizTemporario(bruto) {
+  if (!bruto || typeof bruto !== "object") return { erro: "Formato inválido do quiz" };
+
+  const erro = validarTitulo(bruto.titulo) ?? validarPerguntas(bruto.perguntas);
+  if (erro) return { erro };
+
+  let proximoId = 1;
+  const perguntas = bruto.perguntas
+    .filter((p) => p.ativa !== false)
+    .map((p) => ({
+      id: proximoId++,
+      enunciado: p.enunciado.trim(),
+      segundos: p.segundos,
+      alternativas: p.alternativas.map((a) => ({ id: proximoId++, texto: a.texto.trim(), correta: a.correta === true }))
+    }));
+
+  return { titulo: bruto.titulo.trim(), perguntas };
+}
 
 /**
  * O quiz pode ir para uma sala desta pessoa? Devolve { quiz } com

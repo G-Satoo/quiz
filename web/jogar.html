@@ -17,20 +17,19 @@
     <!-- 1. Entrar -->
     <section id="tela-entrada">
       <h1>Entrar na sala</h1>
-      <p class="subtitulo">Digite o código que está no telão.</p>
 
       <div class="cartao">
         <div id="erro" class="erro escondido"></div>
 
         <form id="formulario">
-          <label for="codigo">Código da sala</label>
+          <label for="codigo">Código do telão</label>
           <input id="codigo" class="codigo" maxlength="6" autocomplete="off"
-                 autocapitalize="characters" spellcheck="false" required>
+                 autocapitalize="characters" spellcheck="false" required placeholder="CÓDIGO">
 
           <!-- Sem conta: o apelido. Logado: o nome da conta, sem campo. -->
           <div id="bloco-apelido">
             <label for="apelido">Seu apelido</label>
-            <input id="apelido" maxlength="20" autocomplete="off" required>
+            <input id="apelido" maxlength="20" autocomplete="off" required placeholder="Como os outros vão te ver">
           </div>
           <p class="entrando-como escondido" id="entrando-como"></p>
 
@@ -47,25 +46,26 @@
 
       <!-- Sem código na mão: as salas abertas, no catálogo. -->
       <p class="sem-codigo escondido" id="sem-codigo">
-        Sem código? <a href="index.html#salas">Veja as salas abertas</a> e escolha uma.
+        Sem código? <a href="index.html#salas">Ver salas abertas</a>
       </p>
 
       <p class="rodape-voltar">
-        <a href="index.html" class="botao-voltar"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg><span>Ver o catálogo de quizzes</span></a>
+        <a href="index.html" class="botao-voltar"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg><span>Catálogo</span></a>
       </p>
     </section>
 
     <!-- 2. Esperando a partida -->
     <section id="tela-espera" class="escondido">
       <h1 id="titulo-sala"></h1>
-      <p class="subtitulo">Você entrou como <strong id="meu-apelido"></strong>.</p>
+      <p class="subtitulo">Você é <strong id="meu-apelido"></strong></p>
 
       <div class="cartao">
-        <h2 style="margin-top:0">Na sala agora</h2>
-        <div class="contagem"><strong id="total">0</strong> pessoa(s)</div>
+        <h2 style="margin-top:0">Na sala · <span id="total">0</span></h2>
         <ul class="quem-joga quem-joga-espera" id="lista"></ul>
-        <p class="instrucao" style="margin-top:22px">
-          Aguardando o apresentador começar.
+        <!-- Os pontinhos andam: a tela não travou, está esperando. -->
+        <p class="esperando-comecar">
+          <span class="pontinhos" aria-hidden="true"><i></i><i></i><i></i></span>
+          Esperando começar
         </p>
       </div>
     </section>
@@ -76,16 +76,18 @@
         <span id="posicao"></span>
         <span class="cronometro" id="cronometro">--</span>
       </div>
+      <!-- O tempo também como barra, que encolhe: dá para ver sem ler. -->
+      <div class="barra-tempo" aria-hidden="true"><div id="barra-tempo"></div></div>
 
       <div class="enunciado" id="enunciado"></div>
       <ul class="alternativas escolhiveis" id="alternativas"></ul>
 
       <div id="aguardando" class="aviso escondido" style="margin-top:18px">
-        <span id="aviso-resposta">Resposta enviada. Dá para trocar até o tempo acabar.</span>
+        <span id="aviso-resposta">✓ Resposta enviada · dá para trocar</span>
       </div>
       <!-- Chegou no meio desta pergunta: assiste, e joga a próxima. -->
       <div id="assistindo" class="aviso escondido" style="margin-top:18px">
-        Você chegou no meio desta pergunta: assista a esta, e a próxima é sua.
+        👀 Chegou no meio: esta você assiste, a próxima é sua.
       </div>
 
       <!-- Quem está jogando junto: sem isto, parecia jogar sozinho. -->
@@ -114,7 +116,6 @@
       </div>
       <!-- A partida anda sozinha: a próxima pergunta abre em alguns segundos. -->
       <p class="proxima-em" id="proxima-em" aria-live="polite"></p>
-      <p class="placar-no-fim">O placar sai no fim da partida.</p>
     </section>
 
     <!-- 5. Fim -->
@@ -123,6 +124,7 @@
       <div class="podio" id="podio"></div>
       <div class="cartao" style="text-align:center;margin-bottom:24px">
         <div class="veredito" id="colocacao"></div>
+        <div class="meus-pontos" id="meus-pontos"></div>
       </div>
 
       <!--
@@ -178,7 +180,7 @@ let meuId = null;
 let senhaSala = null;
 let cronometro = null;
 // O aviso de depois de responder (fecharEmBreve troca o texto).
-const AVISO_RESPOSTA = "Resposta enviada. Dá para trocar até o tempo acabar.";
+const AVISO_RESPOSTA = "✓ Resposta enviada · dá para trocar";
 let meuResultado = null;
 // Esta pergunta (ou este resultado) a pessoa só assistiu: chegou no meio.
 let assistindo = false;
@@ -189,6 +191,9 @@ let ultimoResultado = null;
 // O quiz da sala agora. Quem apresenta pode trocá-lo entre uma
 // partida e outra — inclusive com a pessoa ainda no pódio.
 let quizDaSala = null;
+// Quiz montado na hora, sem conta: a partida não grava nada (nem as
+// estrelas), e não há quiz no catálogo para denunciar.
+let salaTemporaria = false;
 
 // sessionStorage e não localStorage: a identidade vale para ESTA
 // aba e esta partida. Com localStorage, abrir o quiz de novo
@@ -380,6 +385,23 @@ function tratar(mensagem) {
   // Quem apresenta trocou o quiz da sala (ou outra configuração).
   if (mensagem.tipo === "sala-atualizada") return mostrarSala(mensagem.sala);
 
+  // Quem apresentava saiu, e a sala passou para esta pessoa: a tela de
+  // jogar dá lugar à de apresentar (onde ela continua jogando, com os
+  // mesmos pontos).
+  if (mensagem.tipo === "voce-apresenta") {
+    pararCronometro();
+    sessionStorage.removeItem(GUARDADO);
+    // A chave nova é o que a tela de apresentar usa para se
+    // identificar (com conta ou sem). Vai pela aba, não pelo endereço.
+    try {
+      sessionStorage.setItem("quiz-apresentando", JSON.stringify({ codigo: mensagem.codigo, chave: mensagem.chave }));
+    } catch {}
+    presoNaSala = false;
+    conexao?.encerrar();
+    location.href = `index.html?sala=${encodeURIComponent(mensagem.codigo)}&assumiu=1`;
+    return;
+  }
+
   if (mensagem.tipo === "jogadores") {
     $("total").textContent = mensagem.jogadores.length;
     jogadoresNaSala = mensagem.jogadores;
@@ -434,6 +456,7 @@ function tratar(mensagem) {
 function mostrarSala(sala) {
   $("titulo-sala").textContent = sala.titulo;
   quizDaSala = sala.quizId ?? quizDaSala;
+  salaTemporaria = Boolean(sala.temporario);
 }
 
 /**
@@ -590,6 +613,7 @@ function iniciarCronometro(segundos) {
 
   let restante = segundos;
   $("cronometro").textContent = restante;
+  encolherBarraDeTempo(segundos);
 
   cronometro = setInterval(() => {
     restante -= 1;
@@ -608,6 +632,19 @@ function pararCronometro() {
     cronometro = null;
   }
   pararContagem();
+}
+
+/**
+ * A barra de tempo: cheia, e encolhe até zero em `segundos`. Quem anima
+ * é o CSS (uma transição linear); aqui só se recomeça do cheio.
+ */
+function encolherBarraDeTempo(segundos) {
+  const barra = $("barra-tempo");
+  barra.style.transition = "none";
+  barra.style.width = "100%";
+  barra.getBoundingClientRect(); // aplica o "cheio" antes de animar
+  barra.style.transition = `width ${Math.max(0, segundos)}s linear`;
+  barra.style.width = "0%";
 }
 
 // A contagem do resultado até a próxima pergunta (ou o pódio). Só
@@ -643,7 +680,7 @@ function fecharEmBreve(segundos) {
   const restante = Number($("cronometro").textContent);
   if (!cronometro || !(restante > segundos)) return;
   iniciarCronometro(segundos);
-  $("aviso-resposta").textContent = `Todo mundo respondeu: fecha em ${segundos} s. Ainda dá para trocar.`;
+  $("aviso-resposta").textContent = `Todos responderam · fecha em ${segundos} s`;
 }
 
 function mostrarResultado(mensagem) {
@@ -755,6 +792,8 @@ function mostrarFim(mensagem) {
   const posicao = mensagem.placar.findIndex((p) => p.id === meuId);
   $("colocacao").textContent =
     posicao === -1 ? "Partida encerrada" : `${posicao + 1}º lugar`;
+  $("meus-pontos").textContent =
+    posicao === -1 ? "" : `${Number(mensagem.placar[posicao].pontos).toLocaleString("pt-BR")} pontos`;
 
   montarPodio($("podio"), mensagem.placar, meuId);
   desenharPlacar($("placar-final"), mensagem.placar);
@@ -762,7 +801,8 @@ function mostrarFim(mensagem) {
   // Só avalia quem está no placar — quem jogou. O servidor confere
   // de novo (e o banco por cima dele); aqui é só para não oferecer
   // estrelas que seriam recusadas.
-  $("caixa-avaliar").classList.toggle("escondido", posicao === -1);
+  $("caixa-avaliar").classList.toggle("escondido", posicao === -1 || salaTemporaria);
+  $("link-denunciar").parentElement.classList.toggle("escondido", salaTemporaria);
   $("retorno-avaliar").textContent = "";
   desenharEstrelas(0);
 }

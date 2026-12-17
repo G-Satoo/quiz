@@ -30,12 +30,14 @@
 //
 // Mensagens são JSON com um campo `tipo`. Do cliente:
 //
-//   { tipo: "apresentar", codigo }            o dono abre a sala
+//   { tipo: "apresentar", codigo, chave? }    o dono abre a sala (pela
+//                                             conta, ou pela chave)
 //   { tipo: "entrar", codigo, apelido, jogadorId? }   o jogador entra
 //   { tipo: "comecar" }                       o dono inicia a partida
 //   { tipo: "responder", alternativaId }      o jogador responde
 //   { tipo: "banir", jogadorId }              o dono tira alguém da sala
 //   { tipo: "desbanir", jogadorId }           o dono desfaz o banimento
+//   { tipo: "deixar-sala" }                   o dono sai: a sala passa adiante
 //
 // Do servidor:
 //
@@ -44,6 +46,8 @@
 //   { tipo: "sala-atualizada", sala }         o dono mudou a sala (quiz,
 //                                             acesso, limite)
 //   { tipo: "banidos", banidos: [...] }       só para o dono
+//   { tipo: "voce-apresenta", codigo, chave } a sala passou para este jogador
+//   { tipo: "saiu-da-sala" }                  o dono saiu (resposta ao deixar-sala)
 //   { tipo: "pergunta", enunciado, ... }      uma pergunta abriu
 //   { tipo: "respondeu", quantos, total,      alguém respondeu; com
 //     fechaEm? }                              todos, fecha em fechaEm s
@@ -175,7 +179,9 @@ export function resumoDaSala(sala) {
     publica: sala.publica,
     temSenha: Boolean(sala.senhaHash),
     limite: sala.limite,
-    apresentadorJoga: sala.apresentadorJoga
+    apresentadorJoga: sala.apresentadorJoga,
+    // Quiz montado na hora: não é salvo, e a partida não grava nada.
+    temporario: sala.temporario
   };
 }
 
@@ -348,8 +354,15 @@ export function pendurarWebSocket(servidorHttp) {
         // Cair não é sair: durante a partida a pessoa continua na
         // sala, só marcada como desconectada. É o que permite ela
         // voltar com a pontuação intacta.
-        await salas.marcarOffline(socket.sala, socket.jogadorId);
-        await transmitirJogadores(socket.sala);
+        //
+        // A não ser que ela tenha acabado de virar quem apresenta: o
+        // celular trocou a tela de jogar pela de apresentar, e quem
+        // cuida da presença dela agora é essa outra conexão.
+        const sala = await salas.ler(socket.sala);
+        if (sala?.jogadorDoApresentador !== socket.jogadorId) {
+          await salas.marcarOffline(socket.sala, socket.jogadorId);
+          await transmitirJogadores(socket.sala);
+        }
       }
 
       if (socket.papel === "apresentador") {
@@ -369,7 +382,8 @@ export function pendurarWebSocket(servidorHttp) {
         // a tela dele congelada sem aviso enquanto a sala seguia.
         //
         // Agora ele tem uma janela para voltar. Quem reaparece
-        // dentro dela reassume a sala e nada se perde.
+        // dentro dela reassume a sala e nada se perde. Quem não
+        // volta passa a sala para o próximo (ver passarAdiante).
         await salas.marcarApresentadorAusente(socket.sala);
         agendarEncerramento(socket.sala);
       }
@@ -477,6 +491,8 @@ async function tratar(socket, mensagem) {
       return banir(socket, mensagem);
     case "desbanir":
       return desbanir(socket, mensagem);
+    case "deixar-sala":
+      return deixarSala(socket);
     case "avaliar":
       return avaliar(socket, mensagem);
     default:
@@ -484,8 +500,11 @@ async function tratar(socket, mensagem) {
   }
 }
 
-/** O dono do quiz assume a sala. */
-async function apresentar(socket, { codigo: bruto }) {
+/**
+ * Quem apresenta assume a sala: com a conta dele (o cookie), ou — sem
+ * conta — com a chave que a tela recebeu ao abrir (ou herdar) a sala.
+ */
+async function apresentar(socket, { codigo: bruto, chave }) {
   if (socket.sala) return recusar(socket, "ja-entrou", "Esta conexão já está numa sala");
 
   const codigo = normalizarCodigo(bruto);
@@ -494,10 +513,14 @@ async function apresentar(socket, { codigo: bruto }) {
   const sala = await salas.ler(codigo);
   if (!sala) return recusar(socket, "sala-inexistente", "Sala não encontrada");
 
-  // A sessão veio do cookie no handshake. Sem login, ou sendo
-  // outro usuário, não assume a sala de ninguém.
-  if (!socket.usuarioId || socket.usuarioId !== sala.apresentadorId) {
-    return recusar(socket, "nao-autorizado", "Esta sala não é sua");
+  // A sessão veio do cookie no handshake; a chave, da tela. Sem uma
+  // das duas, não assume a sala de ninguém — inclusive quem
+  // apresentava e saiu: a sala passou para outra pessoa, e a chave
+  // dele deixou de valer.
+  const pelaConta = Boolean(socket.usuarioId) && socket.usuarioId === sala.apresentadorId;
+  const pelaChave = salas.conferirChave(chave, sala.chaveApresentador);
+  if (!pelaConta && !pelaChave) {
+    return recusar(socket, "nao-autorizado", "Esta sala é apresentada por outra pessoa.");
   }
 
   socket.sala = codigo;
@@ -529,12 +552,12 @@ async function apresentar(socket, { codigo: bruto }) {
     banidos: await salas.listarBanidos(codigo)
   });
 
-  if (!sala.apresentadorJoga) return;
+  if (sala.apresentadorJoga) await transmitirJogadores(codigo);
 
-  await transmitirJogadores(codigo);
-
-  // Voltou com a partida andando: a pergunta no ar (com a escolha que
-  // já tinha feito) ou o resultado, como para qualquer jogador.
+  // Voltou (recarregou o telão, ou acabou de receber a sala) com a
+  // partida andando: a pergunta no ar (com a escolha que já tinha
+  // feito, se joga) ou o resultado — senão o telão ficaria parado na
+  // espera enquanto a partida segue.
   for (const mensagem of await partida.situacaoParaQuemVolta(codigo, socket.jogadorId, { novo })) {
     enviar(socket, mensagem);
   }
@@ -549,13 +572,12 @@ async function colocarApresentadorNaLista(sala, jogadorId) {
   const jogadores = await salas.listarJogadores(sala.codigo);
   const jaEstava = jogadores.find((j) => j.id === jogadorId);
 
-  const nome = jaEstava?.apelido ?? nomeLivre(
-    (await nomeDaConta(sala.apresentadorId)) ?? "Apresentador",
-    jogadores
-  );
+  const daConta = sala.apresentadorId ? await nomeDaConta(sala.apresentadorId) : null;
+  const nome = jaEstava?.apelido ?? nomeLivre(daConta ?? sala.apresentadorApelido ?? "Apresentador", jogadores);
 
   await salas.colocarApresentador(sala.codigo, jogadorId, nome);
-  await salas.vincularConta(sala.codigo, jogadorId, sala.apresentadorId);
+  // Sem conta, o resultado fica sem conta — como o de qualquer jogador sem conta.
+  if (sala.apresentadorId) await salas.vincularConta(sala.codigo, jogadorId, sala.apresentadorId);
   return !jaEstava;
 }
 
@@ -652,6 +674,13 @@ async function entrar(socket, { codigo: bruto, apelido, jogadorId: anterior, sen
 
   const salaAntes = await salas.ler(codigo);
   if (!salaAntes) return recusar(socket, "sala-inexistente", "Sala não encontrada");
+
+  // Quem apresenta tinha sumido e o servidor reiniciou no meio da
+  // espera: o relógio que passa a sala adiante morreu junto. Religa,
+  // com o que sobra da janela.
+  if (salaAntes.apresentadorAusenteDesde && !encerramentosAgendados.has(codigo)) {
+    agendarEncerramento(codigo, TOLERANCIA_APRESENTADOR_MS - (Date.now() - Number(salaAntes.apresentadorAusenteDesde)));
+  }
 
   // Quem apresenta joga pela tela de apresentar (se escolheu jogar), e
   // não por outra aba com a mesma conta: seriam dois lugares no placar.
@@ -793,11 +822,14 @@ async function entrar(socket, { codigo: bruto, apelido, jogadorId: anterior, sen
 // deveria derrubar a sala inteira.
 // ============================================================
 
-const TOLERANCIA_APRESENTADOR_MS = 90_000;
+// Quanto quem apresenta tem para voltar (recarregar o telão, a rede
+// piscar) antes de a sala passar para outra pessoa. Nos testes é
+// curta (ver ambiente-teste.js).
+const TOLERANCIA_APRESENTADOR_MS = Number(process.env.TOLERANCIA_APRESENTADOR_MS) || 30_000;
 
 const encerramentosAgendados = new Map(); // codigo -> timeout
 
-function agendarEncerramento(codigo) {
+function agendarEncerramento(codigo, esperaMs = TOLERANCIA_APRESENTADOR_MS) {
   cancelarEncerramento(codigo);
 
   // unref(): este temporizador não deve segurar o processo vivo.
@@ -811,16 +843,77 @@ function agendarEncerramento(codigo) {
       // agora, uma reconexão pode ter acontecido — e encerrar a
       // sala por causa de um temporizador velho seria o bug que
       // estamos justamente consertando.
-      const sala = await salas.ler(codigo);
-      if (!sala || !sala.apresentadorAusenteDesde) return;
+      // Um relógio não tem quem receba o erro: ele fica no log, em
+      // vez de virar uma rejeição solta (que derruba o processo).
+      try {
+        const sala = await salas.ler(codigo);
+        if (!sala || !sala.apresentadorAusenteDesde) return;
 
-      transmitir(codigo, { tipo: "sala-encerrada" });
-      partida.esquecerCronometro(codigo);
-      await salas.encerrar(codigo);
-  }, TOLERANCIA_APRESENTADOR_MS);
+        await passarAdiante(codigo);
+      } catch (erro) {
+        console.error("Não consegui passar a sala adiante", codigo, erro.message);
+      }
+  }, Math.max(0, esperaMs));
 
   agendado.unref();
   encerramentosAgendados.set(codigo, agendado);
+}
+
+/**
+ * Quem apresenta saiu (ou sumiu e não voltou): a sala passa para quem
+ * chegou primeiro entre os jogadores conectados. Sem ninguém, a sala
+ * fecha — como era antes.
+ *
+ * Quem recebe a sala continua jogando, com os mesmos pontos: a tela
+ * dele troca a de jogar pela de apresentar, que se identifica com a
+ * chave nova que vai só para ele (tenha conta ou não). Se ela não se
+ * conectar a tempo, a sala passa adiante de novo.
+ */
+async function passarAdiante(codigo) {
+  const sala = await salas.ler(codigo);
+  if (!sala) return;
+
+  // Quem sai (ou quem recebeu a sala e não apareceu) não está mais
+  // na sala como jogador conectado, e não pode recebê-la de volta.
+  const quemSai = sala.jogadorDoApresentador;
+  if (quemSai) await salas.marcarOffline(codigo, quemSai);
+
+  const sucessor = await salas.escolherSucessor(codigo, quemSai ? [quemSai] : []);
+
+  if (!sucessor) {
+    transmitir(codigo, { tipo: "sala-encerrada" });
+    partida.esquecerCronometro(codigo);
+    await salas.encerrar(codigo);
+    return;
+  }
+
+  const { chave, hash } = salas.novaChave();
+  await salas.transferirApresentacao(codigo, sucessor, hash);
+  agendarEncerramento(codigo);
+
+  enviarParaJogador(codigo, sucessor.jogadorId, { tipo: "voce-apresenta", codigo, chave });
+  await anunciarMudancaNaSala(codigo);
+  await transmitirJogadores(codigo);
+}
+
+/**
+ * Quem apresenta sai de propósito ("Voltar ao início"): a sala passa
+ * adiante na hora, sem esperar a janela de quem só caiu.
+ */
+async function deixarSala(socket) {
+  if (!exigirApresentador(socket)) return;
+
+  const codigo = socket.sala;
+
+  // Esta conexão deixa de ser de quem apresenta: quando fechar, não
+  // marca ausência nem agenda nada.
+  remover(codigo, socket);
+  socket.sala = null;
+  socket.papel = null;
+  cancelarEncerramento(codigo);
+
+  await passarAdiante(codigo);
+  enviar(socket, { tipo: "saiu-da-sala" });
 }
 
 function cancelarEncerramento(codigo) {
@@ -917,7 +1010,13 @@ async function comecar(socket) {
   // As perguntas são copiadas para o Redis AGORA, uma vez. Daqui
   // para a frente o Postgres sai do caminho do jogo — e editar o
   // quiz no meio da partida deixa de afetar quem está jogando.
-  const todas = await partida.carregarPerguntas(sala.quizId);
+  // O quiz montado na hora (sem conta) mora com a sala, não no banco.
+  const todas = sala.temporario
+    ? await salas.lerQuizTemporario(codigo)
+    : await partida.carregarPerguntas(sala.quizId);
+  if (!todas?.length) {
+    return enviar(socket, { tipo: "erro", codigo: "sem-perguntas", mensagem: "Este quiz não está mais disponível" });
+  }
   const perguntas = partida.montarPartida(todas, sala);
   await salas.guardarPerguntas(codigo, perguntas);
 
@@ -961,10 +1060,15 @@ async function terminarPartida(codigo) {
   // Se o banco falhar, a partida termina mesmo assim. Perder o
   // ranking de uma partida é ruim; travar 30 pessoas numa tela
   // sem fim é pior.
+  //
+  // Quiz montado na hora, sem conta: nada se grava — nem o quiz, nem a
+  // partida, nem ranking ou estrelas. Ele só existe enquanto a sala.
   try {
-    const contas = await salas.lerContas(codigo);
-    await partida.gravarResultados(chave, sala.quizId, placar, contas);
-    await salas.marcarUltimaPartida(codigo, chave);
+    if (!sala.temporario) {
+      const contas = await salas.lerContas(codigo);
+      await partida.gravarResultados(chave, sala.quizId, placar, contas);
+      await salas.marcarUltimaPartida(codigo, chave);
+    }
   } catch (erro) {
     console.error("Não consegui gravar o resultado da partida", codigo, erro);
   }

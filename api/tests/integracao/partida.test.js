@@ -1676,3 +1676,197 @@ describe("quem apresenta também joga", () => {
     assert.equal((await host.esperar("erro")).codigo, "nao-autorizado");
   });
 });
+
+// ============================================================
+// Quem apresenta sai: a sala passa adiante
+//
+// Quem some e não volta na janela (30 s; aqui, 1,5 s) — ou sai de
+// propósito — passa a sala para quem chegou primeiro entre os
+// jogadores conectados, com conta ou sem: quem recebe ganha a chave
+// da sala, e continua jogando, com o mesmo lugar. Sem ninguém, a sala
+// fecha.
+// ============================================================
+
+/** Duas contas que jogam, além de quem apresenta. Devolve os cookies. */
+async function duasContas() {
+  const hostCookie = cliente.cookieAtual;
+  await cliente.post("/api/usuarios", { nome: "Carla", email: "carla@exemplo.com", senha: "uma-senha-boa" });
+  const carla = cliente.cookieAtual;
+  await cliente.post("/api/usuarios", { nome: "Duda", email: "duda@exemplo.com", senha: "uma-senha-boa" });
+  const duda = cliente.cookieAtual;
+  cliente.definirCookie(hostCookie);
+  return { carla, duda };
+}
+
+describe("quem apresenta sai: a sala passa adiante", () => {
+  it("some e não volta: a sala passa para quem chegou primeiro (com a chave), que segue jogando", async () => {
+    const cookies = await duasContas();
+    const { codigo, host } = await prepararPartida();
+
+    // A Ana (sem conta) chega primeiro; a Carla (com conta), depois.
+    const ana = await entrarJogador(codigo, "Ana");
+    const carla = await entrarComConta(codigo, cookies.carla, "x");
+
+    await host.fechar();
+
+    const aviso = await ana.esperar("voce-apresenta", 5000);
+    assert.equal(aviso.codigo, codigo);
+    assert.ok(aviso.chave, "a chave nova vai só para ela");
+    await assert.rejects(carla.esperar("voce-apresenta", 300));
+
+    // O celular dela troca a tela de jogar pela de apresentar, que se
+    // identifica pela chave: ela assume a sala, com o mesmo lugar.
+    await ana.fechar();
+    const telao = await abrir();
+    telao.enviar({ tipo: "apresentar", codigo, chave: aviso.chave });
+    const bemVindo = await telao.esperar("bem-vindo");
+    assert.equal(bemVindo.voce.id, ana.id);
+    assert.equal(bemVindo.sala.apresentadorJoga, true);
+    assert.deepEqual((await listaCom(telao, 2)).map((j) => j.apelido), ["Ana", "Carla"]);
+
+    // E conduz: começa a partida.
+    telao.enviar({ tipo: "comecar" });
+    await carla.esperar("pergunta");
+    await telao.esperar("pergunta");
+  });
+
+  it("com conta, quem recebe a sala aparece com o nome no lobby", async () => {
+    const cookies = await duasContas();
+    const { codigo, host } = await prepararPartida();
+    const carla = await entrarComConta(codigo, cookies.carla, "x");
+
+    await host.fechar();
+    const aviso = await carla.esperar("voce-apresenta", 5000);
+
+    // A conta também serve (a chave vem junto de qualquer jeito).
+    const telao = await abrir({ cookie: cookies.carla });
+    telao.enviar({ tipo: "apresentar", codigo });
+    await telao.esperar("bem-vindo");
+    assert.ok(aviso.chave);
+
+    // O lobby (que escondia a sala enquanto ninguém a apresentava) a
+    // mostra de novo, com quem apresenta agora.
+    const { dados } = await cliente.get("/api/salas");
+    assert.equal(dados.salas.find((s) => s.codigo === codigo).apresentador, "Carla");
+  });
+
+  it("quem recebe a sala e não aparece passa a vez ao próximo", async () => {
+    const cookies = await duasContas();
+    const { codigo, host } = await prepararPartida();
+    const carla = await entrarComConta(codigo, cookies.carla, "x");
+    const duda = await entrarComConta(codigo, cookies.duda, "y");
+
+    await host.fechar();
+    await carla.esperar("voce-apresenta", 5000);
+
+    // A tela de apresentar da Carla nunca se conecta: na janela
+    // seguinte, a sala é da Duda.
+    await duda.esperar("voce-apresenta", 5000);
+  });
+
+  it("sem ninguém na sala, ela fecha, como antes", async () => {
+    const { codigo, host } = await prepararPartida();
+
+    await host.fechar();
+    let status = 200;
+    // Devagar: a consulta da sala tem limite por minuto.
+    for (let i = 0; i < 25 && status === 200; i++) {
+      await new Promise((resolver) => setTimeout(resolver, 200));
+      ({ status } = await cliente.get(`/api/salas/${codigo}`));
+    }
+    assert.equal(status, 404);
+  });
+
+  it("sair de propósito passa a sala na hora; quem saiu volta como jogador, não como quem apresenta", async () => {
+    const cookies = await duasContas();
+    const { codigo, host, cookie } = await prepararPartida({ joga: true });
+    const carla = await entrarComConta(codigo, cookies.carla, "x");
+
+    host.enviar({ tipo: "deixar-sala" });
+    await host.esperar("saiu-da-sala");
+    await carla.esperar("voce-apresenta");
+
+    // Quem saiu entra como qualquer jogador...
+    const volta = await abrir({ cookie });
+    volta.enviar({ tipo: "entrar", codigo, apelido: "qualquer" });
+    assert.equal((await volta.esperar("bem-vindo")).voce.apelido, "Apresentador");
+
+    // ...e a tela de apresentar dele não assume mais a sala.
+    const telaoVelho = await abrir({ cookie });
+    telaoVelho.enviar({ tipo: "apresentar", codigo });
+    const recusa = await telaoVelho.esperar("erro");
+    assert.equal(recusa.codigo, "nao-autorizado");
+    assert.match(recusa.mensagem, /outra pessoa/);
+  });
+});
+
+// ============================================================
+// Quiz montado na hora, sem conta
+//
+// Quem não tem conta monta um quiz e joga na hora: ele vai junto no
+// pedido de abrir a sala, fica com ela (no Redis) e some com ela.
+// Nada vai para o banco — nem o quiz, nem a partida. Como ninguém da
+// moderação o viu, a sala é privada, com senha.
+// ============================================================
+
+describe("quiz montado na hora, sem conta", () => {
+  it("abre sala privada com o quiz, joga até o fim, e nada fica gravado", async () => {
+    cliente.esquecerCookie();
+    const quiz = {
+      titulo: "Na hora",
+      perguntas: enchimento(TOTAL).map((p, i) => ({ ...p, enunciado: `Na hora ${i + 1}` }))
+    };
+    const contar = async (sql, valores = []) => (await pool.query(sql, valores)).rows[0].n;
+    const quizzesAntes = await contar("SELECT count(*)::int AS n FROM quizzes");
+
+    // Pública, não: o quiz não passou pela moderação.
+    const publica = await cliente.post("/api/salas", { quiz, apelido: "Visitante" });
+    assert.equal(publica.status, 400);
+
+    // As mesmas regras de salvar um quiz.
+    const curto = await cliente.post("/api/salas", {
+      quiz: { ...quiz, perguntas: quiz.perguntas.slice(0, 3) },
+      apelido: "Visitante", publica: false, senha: "senha-da-sala"
+    });
+    assert.equal(curto.status, 400);
+    assert.match(curto.dados.erro, /pelo menos/);
+
+    const { status, dados } = await cliente.post("/api/salas", {
+      quiz, apelido: "Visitante", publica: false, senha: "senha-da-sala"
+    });
+    assert.equal(status, 201);
+    assert.equal(dados.sala.temporario, true);
+    const codigo = dados.sala.codigo;
+    salas.push(codigo);
+
+    // Dá para montar a partida (o quiz é o mesmo).
+    const ajuste = await cliente.patch(`/api/salas/${codigo}`, { segundos: 15 }, { "X-Chave-Sala": dados.chave });
+    assert.equal(ajuste.status, 200);
+    assert.equal(ajuste.dados.sala.temporario, true);
+
+    const telao = await abrir();
+    telao.enviar({ tipo: "apresentar", codigo, chave: dados.chave });
+    assert.equal((await telao.esperar("bem-vindo")).sala.temporario, true);
+    const ana = await abrir();
+    ana.enviar({ tipo: "entrar", codigo, apelido: "Ana", senha: "senha-da-sala" });
+    await ana.esperar("bem-vindo");
+
+    // A partida inteira, com as perguntas que vieram no pedido.
+    telao.enviar({ tipo: "comecar" });
+    for (let i = 0; i < TOTAL; i++) {
+      const pergunta = await telao.esperar("pergunta");
+      assert.equal(pergunta.enunciado, `Na hora ${i + 1}`);
+      assert.equal(pergunta.segundos, 15);
+      await ana.esperar("pergunta");
+      telao.enviar({ tipo: "responder", alternativaId: pergunta.alternativas.find((a) => a.texto === "Certa").id });
+      ana.enviar({ tipo: "responder", alternativaId: pergunta.alternativas.find((a) => a.texto === "Errada").id });
+      await telao.esperar("resultado");
+    }
+    const fim = await telao.esperar("fim");
+    assert.deepEqual(fim.placar.map((p) => p.apelido), ["Visitante", "Ana"]);
+
+    // Nada foi para o banco: nem o quiz, nem a partida.
+    assert.equal(await contar("SELECT count(*)::int AS n FROM quizzes"), quizzesAntes);
+    assert.equal(await contar("SELECT count(*)::int AS n FROM resultados WHERE sala LIKE $1", [`${codigo}%`]), 0);
+  });
+});

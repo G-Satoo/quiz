@@ -22,7 +22,7 @@
 // fecham a aba — desaparece sozinha.
 // ============================================================
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 
 import { redis } from "../redis.js";
 
@@ -50,10 +50,19 @@ const chaveJogadores = (codigo) => `sala:${codigo}:jogadores`;
 // "apelido em uso" pelo próprio fantasma dela.
 const chaveOnline = (codigo) => `sala:${codigo}:online`;
 
+// Quando cada jogador entrou pela primeira vez: jogadorId -> ms. Se
+// quem apresenta sai, a sala passa para quem chegou primeiro (entre
+// quem tem conta) — ver escolherSucessor.
+const chaveChegada = (codigo) => `sala:${codigo}:chegada`;
+
 // Quem apresenta tirou da sala: jogadorId -> { apelido, usuarioId }.
 // Separado da lista de jogadores, e não apagado por voltarParaEspera:
 // banido vale até a sala acabar, não só até o fim da partida.
 const chaveBanidos = (codigo) => `sala:${codigo}:banidos`;
+
+// O quiz de quem montou um sem conta e foi jogar na hora: vive só
+// aqui, com a sala, e some com ela. Nunca vai para o banco.
+const chaveQuizTemporario = (codigo) => `sala:${codigo}:quiz-temporario`;
 
 // Os quizzes que esta sala já apresentou. Cada um conta UM acesso
 // por sala, por mais que quem apresenta troque de um para o outro.
@@ -67,6 +76,32 @@ export const MAX_JOGADORES = 200;
 // O menor limite que quem apresenta pode pôr na sala.
 export const MIN_LIMITE = 2;
 
+// ------------------------------------------------------------
+// A chave de quem apresenta
+//
+// Quem apresenta é reconhecido pela conta (o cookie) — ou, sem
+// conta, por esta chave: um segredo que só a tela de apresentar
+// recebe, ao abrir a sala (ou ao herdá-la de quem saiu). É o mesmo
+// papel do id que o jogador sem conta guarda para voltar ao lugar.
+// No Redis fica só o hash: quem ler o banco não monta uma chave.
+// ------------------------------------------------------------
+
+const hashDaChave = (chave) => createHash("sha256").update(chave).digest("hex");
+
+/** Uma chave nova: { chave } para entregar, { hash } para guardar. */
+export function novaChave() {
+  const chave = randomBytes(24).toString("base64url");
+  return { chave, hash: hashDaChave(chave) };
+}
+
+/** A chave confere com o hash guardado? Comparação em tempo constante. */
+export function conferirChave(chave, hash) {
+  if (typeof chave !== "string" || !chave || !hash) return false;
+  const a = Buffer.from(hashDaChave(chave));
+  const b = Buffer.from(hash);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
 /**
  * Cria a sala. O código já vem pronto de quem chamou, porque é
  * ele que trata a colisão (ver rotas/salas.js).
@@ -74,28 +109,42 @@ export const MIN_LIMITE = 2;
  * Devolve false se o código já estiver em uso.
  */
 export async function criar(codigo, {
-  quizId, apresentadorId, titulo, quantidade = null, segundos = null,
+  quizId, apresentadorId = null, titulo, quantidade = null, segundos = null,
   publica = false, senhaHash = null, noCatalogo = false, limite = MAX_JOGADORES,
-  disponiveis = null, apresentadorJoga = false
+  disponiveis = null, apresentadorJoga = false, chaveHash = null, apresentadorApelido = null,
+  quizTemporario = null
 }) {
   // HSETNX grava só se a chave ainda não tiver aquele campo, numa
   // operação atômica. É o mesmo raciocínio do UNIQUE do banco:
   // duas requisições simultâneas com o mesmo código sorteado não
   // podem criar duas salas — uma das duas precisa perder.
-  const criou = await redis.hsetnx(chaveSala(codigo), "quiz_id", String(quizId));
+  // (Vazio para o quiz temporário: o que importa é o campo existir.)
+  const criou = await redis.hsetnx(chaveSala(codigo), "quiz_id", quizId == null ? "" : String(quizId));
 
   if (criou === 0) return false;
 
   const idLobby = randomUUID();
 
-  await redis
-    .multi()
-    // O quiz de abertura já contou um acesso (ver rotas/salas.js):
-    // trocar de volta para ele nesta sala não conta outro.
-    .sadd(chaveQuizzesApresentados(codigo), String(quizId))
-    .expire(chaveQuizzesApresentados(codigo), VALIDADE_SEGUNDOS)
+  const lote = redis.multi();
+
+  // O quiz de abertura já contou um acesso (ver rotas/salas.js):
+  // trocar de volta para ele nesta sala não conta outro.
+  if (quizId != null) {
+    lote.sadd(chaveQuizzesApresentados(codigo), String(quizId)).expire(chaveQuizzesApresentados(codigo), VALIDADE_SEGUNDOS);
+  }
+  if (quizTemporario) {
+    lote.set(chaveQuizTemporario(codigo), JSON.stringify(quizTemporario), "EX", VALIDADE_SEGUNDOS);
+  }
+
+  await lote
     .hset(chaveSala(codigo), {
-      apresentador_id: String(apresentadorId),
+      // Quiz temporário: montado sem conta, joga-se só nesta sala.
+      temporario: quizTemporario ? "1" : "0",
+      // Vazio quando quem apresenta não tem conta: aí vale a chave.
+      apresentador_id: apresentadorId == null ? "" : String(apresentadorId),
+      chave_apresentador: chaveHash ?? "",
+      // O nome de quem apresenta sem conta (com conta, vem da conta).
+      apresentador_apelido: apresentadorApelido ?? "",
       titulo,
       fase: "aguardando",
       criada_em: new Date().toISOString(),
@@ -143,8 +192,11 @@ export async function ler(codigo) {
 
   return {
     codigo,
-    quizId: Number(dados.quiz_id),
-    apresentadorId: Number(dados.apresentador_id),
+    quizId: dados.quiz_id ? Number(dados.quiz_id) : null,
+    temporario: dados.temporario === "1",
+    apresentadorId: dados.apresentador_id ? Number(dados.apresentador_id) : null,
+    chaveApresentador: dados.chave_apresentador || null,
+    apresentadorApelido: dados.apresentador_apelido || null,
     titulo: dados.titulo,
     fase: dados.fase,
     criadaEm: dados.criada_em,
@@ -183,8 +235,15 @@ export async function atualizar(codigo, campos) {
   if ("senhaHash" in campos) hash.senha_hash = campos.senhaHash ?? "";
   if ("limite" in campos) hash.limite = String(campos.limite);
   if ("apresentadorJoga" in campos) hash.apresentador_joga = campos.apresentadorJoga ? "1" : "0";
+  if ("temporario" in campos) hash.temporario = campos.temporario ? "1" : "0";
 
   if (Object.keys(hash).length > 0) await redis.hset(chaveSala(codigo), hash);
+}
+
+/** As perguntas do quiz temporário da sala, no formato da partida (ou null). */
+export async function lerQuizTemporario(codigo) {
+  const bruto = await redis.get(chaveQuizTemporario(codigo));
+  return bruto ? JSON.parse(bruto) : null;
 }
 
 /**
@@ -279,9 +338,56 @@ export async function entrar(codigo, { jogadorId, apelido }) {
     .expire(chaveJogadores(codigo), VALIDADE_SEGUNDOS)
     .hset(chaveOnline(codigo), jogadorId, "1")
     .expire(chaveOnline(codigo), VALIDADE_SEGUNDOS)
+    // Só a primeira chegada conta: cair e voltar não manda para o fim da fila.
+    .hsetnx(chaveChegada(codigo), jogadorId, String(Date.now()))
+    .expire(chaveChegada(codigo), VALIDADE_SEGUNDOS)
     .exec();
 
   return { ok: true };
+}
+
+/**
+ * Quem passa a apresentar se quem apresenta sai: entre quem está
+ * conectado AGORA, quem chegou primeiro — com ou sem conta (sem
+ * conta, a tela de apresentar dele é reconhecida pela chave que ele
+ * recebe). Devolve { jogadorId, usuarioId, apelido } ou null.
+ *
+ * `exceto` é quem não serve — quem acabou de sair, ou quem recebeu a
+ * sala e não apareceu.
+ */
+export async function escolherSucessor(codigo, exceto = []) {
+  const [online, jogadores, contas, chegada] = await Promise.all([
+    redis.hgetall(chaveOnline(codigo)),
+    redis.hgetall(chaveJogadores(codigo)),
+    lerContas(codigo),
+    redis.hgetall(chaveChegada(codigo))
+  ]);
+
+  const candidatos = Object.keys(online)
+    .filter((id) => online[id] === "1" && jogadores[id] && !exceto.includes(id))
+    .sort((a, b) => Number(chegada[a] ?? Infinity) - Number(chegada[b] ?? Infinity));
+
+  if (candidatos.length === 0) return null;
+  const jogadorId = candidatos[0];
+  return { jogadorId, usuarioId: contas[jogadorId] ?? null, apelido: jogadores[jogadorId] };
+}
+
+/**
+ * A sala muda de mãos: `sucessor` passa a apresentar, e a jogar como
+ * quem apresenta (com o mesmo id de jogador — os pontos ficam). Fica
+ * "ausente" até a tela de apresentar dele se conectar: se não se
+ * conectar, a sala passa adiante de novo.
+ */
+export async function transferirApresentacao(codigo, sucessor, chaveHash) {
+  await redis.hset(chaveSala(codigo), {
+    apresentador_id: sucessor.usuarioId == null ? "" : String(sucessor.usuarioId),
+    apresentador_apelido: sucessor.apelido ?? "",
+    // A chave de quem saiu deixa de valer: a tela dele não reassume.
+    chave_apresentador: chaveHash,
+    jogador_apresentador: sucessor.jogadorId,
+    apresentador_joga: "1",
+    apresentador_ausente_desde: String(Date.now())
+  });
 }
 
 /**
@@ -365,7 +471,8 @@ export async function banir(codigo, jogadorId, { apelido, usuarioId = null }) {
     .hdel(chavePontos(codigo), jogadorId)
     .hdel(chaveSequencias(codigo), jogadorId)
     .hdel(chaveContas(codigo), jogadorId)
-    .hdel(chaveEspectadores(codigo), jogadorId);
+    .hdel(chaveEspectadores(codigo), jogadorId)
+    .hdel(chaveChegada(codigo), jogadorId);
 
   // A resposta dela à pergunta no ar sai junto: não conta em "quantos
   // responderam" nem na distribuição que o telão vai mostrar.
@@ -445,7 +552,9 @@ export async function encerrar(codigo) {
     chaveOnline(codigo),
     chaveContas(codigo),
     chaveBanidos(codigo),
-    chaveQuizzesApresentados(codigo)
+    chaveQuizzesApresentados(codigo),
+    chaveChegada(codigo),
+    chaveQuizTemporario(codigo)
   );
 }
 

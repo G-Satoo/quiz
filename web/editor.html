@@ -14,6 +14,16 @@
   </div>
 
   <div class="conteudo">
+    <!-- Sem conta também se monta um quiz — mas ele não fica salvo em
+         lugar nenhum: só nesta aba. Salvar (e sair) pede a conta. -->
+    <div id="aviso-sem-conta" class="aviso aviso-sem-conta escondido">
+      <div>
+        <strong>Você está sem conta.</strong> Este quiz fica só nesta aba: dá para jogar
+        agora, e para guardá-lo, crie uma conta.
+      </div>
+      <button type="button" id="botao-criar-conta">Criar conta e salvar</button>
+    </div>
+
     <div id="erro" class="erro escondido"></div>
     <div id="aviso-salvo" class="aviso escondido">Salvo.</div>
 
@@ -66,19 +76,19 @@
       <label for="arquivo-capa">Capa (opcional)</label>
       <div class="campo-capa">
         <div class="previa-capa" id="previa-capa">
-          <span class="sem-capa">sem capa — usa o desenho da categoria</span>
+          <span class="sem-capa">Sem capa</span>
         </div>
         <div class="controles-capa">
           <input type="file" id="arquivo-capa" accept="image/png,image/jpeg,image/webp" class="escondido">
           <div class="botoes-capa">
-            <button type="button" class="discreto" id="botao-escolher-capa">Escolher imagem</button>
+            <button type="button" class="discreto" id="botao-escolher-capa"
+                    title="PNG, JPG ou WEBP. Use uma imagem que você tenha direito de usar.">Escolher imagem</button>
             <button type="button" class="discreto escondido" id="botao-ajustar-capa">Ajustar</button>
             <button type="button" class="discreto escondido" id="botao-remover-capa">Remover</button>
           </div>
           <!-- A foto é recortada em 3:4 e reduzida para 600x800 aqui
                mesmo, antes de enviar, e passa pela moderação junto com
-               as perguntas. Quem usa só precisa saber o que pode mandar. -->
-          <p class="dica-campo">PNG, JPEG ou WEBP. Use uma imagem que você tenha direito de usar.</p>
+               as perguntas. O que se pode mandar está no "title" do botão. -->
           <p class="credito-capa" id="credito-capa"></p>
         </div>
       </div>
@@ -93,9 +103,9 @@
           <!-- Não é escolha do autor: a IA define pelo conteúdo (uma
                sugestão ao gerar, a definitiva na aprovação). Assim
                ninguém põe um quiz de futebol em "Anime". -->
-          <label>Categoria e etiquetas</label>
+          <label>Categoria</label>
           <div class="categoria-automatica" id="rotulo-categoria"
-               title="Definidas pela IA a partir das perguntas, na aprovação">Geral</div>
+               title="A IA define a categoria pelas perguntas, na aprovação">Geral</div>
           <input type="hidden" id="categoria" value="geral">
         </div>
       </div>
@@ -103,8 +113,7 @@
 
     <div class="cartao gerador">
       <div class="cabecalho-gerador">
-        <h2 style="margin:0">Gerar com IA</h2>
-        <span class="selo">revise antes de salvar</span>
+        <h2 style="margin:0">✨ Gerar com IA</h2>
       </div>
 
       <div class="linha-gerador">
@@ -137,10 +146,7 @@
         Para outro assunto, crie um quiz novo.
       </p>
 
-      <p class="nota-gerador">
-        A IA erra. As perguntas entram aqui embaixo como rascunho — leia e corrija
-        antes de salvar.
-      </p>
+      <p class="nota-gerador">A IA pode errar: revise antes de salvar.</p>
     </div>
 
     <div style="display:flex;align-items:center;gap:16px;margin-bottom:14px">
@@ -163,11 +169,67 @@
 
     <!-- Aqui se EDITA. Montar a partida e abrir a sala é na página
          do quiz (quiz.html): o botão ao lado salva e leva para lá. -->
+    <!-- Fica preso embaixo da tela: salvar (e jogar agora) está sempre
+         à mão, com quantas perguntas faltam, onde quer que se esteja. -->
     <div class="rodape-editor">
-      <button id="botao-salvar">Salvar quiz</button>
-      <button type="button" class="discreto escondido" id="botao-pagina-quiz">Ir para a página do quiz →</button>
+      <span class="progresso-editor" id="progresso-editor"></span>
+      <!-- Sem conta: abrir uma sala com o quiz como está, sem salvar
+           (a janela que ele abre explica). -->
+      <button type="button" class="discreto escondido" id="botao-jogar-agora"
+              title="Abrir uma sala com este quiz, sem salvar">▶ Jogar agora</button>
+      <button id="botao-salvar">Salvar</button>
+      <button type="button" class="discreto escondido" id="botao-pagina-quiz">Página do quiz →</button>
     </div>
   </div>
+
+<!-- Jogar agora, sem conta: a sala abre com o quiz da tela, que fica
+     só com ela (no servidor, nunca no banco) e some quando ela fecha. -->
+<dialog id="janela-jogar-agora" class="janela janela-jogar-agora">
+  <form id="formulario-jogar-agora" method="dialog" novalidate>
+    <div class="cabeca-janela">
+      <div>
+        <h2>Jogar agora</h2>
+        <p class="subtitulo">Sem salvar: o quiz some quando a sala fechar.</p>
+      </div>
+      <button type="button" class="discreto icone" id="fechar-jogar-agora" aria-label="Fechar">✕</button>
+    </div>
+    <div id="erro-jogar-agora" class="erro escondido" role="alert"></div>
+
+    <div class="montar-partida">
+      <div>
+        <label for="jogar-apelido">Seu nome</label>
+        <input id="jogar-apelido" maxlength="20" autocomplete="nickname" placeholder="Como os outros vão te ver">
+      </div>
+
+      <!-- Quiz que a moderação não viu só abre sala privada. -->
+      <div>
+        <label for="jogar-senha">Senha da sala</label>
+        <input id="jogar-senha" type="text" maxlength="40" autocomplete="off" placeholder="4 ou mais letras">
+        <p class="dica-campo">Os amigos entram com o código e esta senha.</p>
+      </div>
+
+      <div class="grupo-escolha" role="radiogroup" aria-label="Você">
+        <span class="rotulo-escolha">Você</span>
+        <div class="opcoes-cartao">
+          <label class="opcao-cartao">
+            <input type="radio" name="jogar-papel" value="jogar" checked>
+            <span class="icone-opcao" aria-hidden="true">🎮</span>
+            <strong>Jogo também</strong>
+            <small>Respondo no telão</small>
+          </label>
+          <label class="opcao-cartao">
+            <input type="radio" name="jogar-papel" value="apresentar" id="jogar-so-apresentar">
+            <span class="icone-opcao" aria-hidden="true">📺</span>
+            <strong>Só apresento</strong>
+            <small>Para projetar</small>
+          </label>
+        </div>
+      </div>
+    </div>
+
+    <button type="submit" class="largo" id="botao-abrir-sala-agora">Abrir sala</button>
+  </form>
+</dialog>
 
 <!-- Ajustar a capa: arrastar para posicionar, zoom para aproximar.
      O quadro já tem o formato da capa (3:4); o que aparece nele é
@@ -196,6 +258,7 @@
 <script type="module">
 import { montarSininho } from "./sininho.js";
 import { confirmar } from "./confirmar.js";
+import { pedirContaNaJanela } from "./conta-rapida.js";
 
 // Notificações no topo (some sem sessão).
 montarSininho(document.getElementById("lugar-sininho"));
@@ -309,6 +372,72 @@ const MAXIMO_PERGUNTAS = 300;
 // O id vem da URL: editor.html?id=3 edita, sem id cria do zero.
 const parametros = new URLSearchParams(location.search);
 let quizId = parametros.get("id") ? Number(parametros.get("id")) : null;
+
+// ============================================================
+// Sem conta
+//
+// Dá para montar um quiz sem conta: ele vive nesta aba (o
+// sessionStorage segura um F5) e não vai para o servidor. Salvar,
+// gerar com IA e enviar para aprovação pedem a conta — numa janela
+// por cima, sem perder o que está na tela —, e sair com o quiz
+// montado também: é aí que ele se perderia.
+// ============================================================
+
+let semConta = !(await fetch("/api/usuarios/eu").then((r) => r.ok).catch(() => false));
+// Saindo sem salvar: nada mais vai para a aba, nem o aviso do navegador.
+let saindo = false;
+const RASCUNHO_SEM_CONTA = "quiz-rascunho-sem-conta";
+
+const MOTIVOS_CONTA = {
+  salvar: {
+    titulo: "Crie uma conta para salvar",
+    texto: "Sem conta, este quiz fica só nesta aba: ao sair, ele se perde. Com a conta, ele fica salvo como rascunho seu."
+  },
+  gerar: {
+    titulo: "Crie uma conta para usar a IA",
+    texto: "Gerar e conferir perguntas com IA é para quem tem conta. O que você já montou continua aqui."
+  },
+  sair: {
+    titulo: "Seu quiz não está salvo",
+    texto: "Sem conta, ele se perde quando você sai desta página. Crie uma conta para guardá-lo como rascunho seu.",
+    sair: "Sair sem salvar",
+    ficar: "Continuar editando"
+  }
+};
+
+/** Pede a conta, se faltar. Devolve true quando há sessão (já havia, ou acabou de abrir). */
+async function garantirConta(motivo) {
+  if (!semConta) return true;
+  const usuario = await pedirContaNaJanela(MOTIVOS_CONTA[motivo]);
+  if (!usuario || usuario === "sair") return false;
+
+  semConta = false;
+  $("aviso-sem-conta").classList.add("escondido");
+  montarSininho(document.getElementById("lugar-sininho"));
+  return true;
+}
+
+/** Tem algo que se perderia? Um título, ou uma pergunta começada. */
+function temConteudo() {
+  return Boolean($("titulo").value.trim()) || perguntas.some((p) => p.enunciado.trim());
+}
+
+function guardarRascunhoSemConta() {
+  // Saindo sem salvar: o rascunho acabou de ser apagado, e o próprio
+  // clique em "Sair sem salvar" não pode gravá-lo de volta.
+  if (saindo || !semConta || quizId) return;
+  try {
+    sessionStorage.setItem(RASCUNHO_SEM_CONTA, JSON.stringify({
+      titulo: $("titulo").value,
+      descricao: $("descricao").value,
+      perguntas: perguntas.map(({ conferencia, ...resto }) => resto)
+    }));
+  } catch {}
+}
+
+function esquecerRascunhoSemConta() {
+  try { sessionStorage.removeItem(RASCUNHO_SEM_CONTA); } catch {}
+}
 
 /** O rascunho. É a fonte da verdade da tela. */
 let perguntas = [];
@@ -891,9 +1020,110 @@ if (quizId) {
   }
 } else {
   perguntas = [perguntaVazia()];
+
+  if (semConta) {
+    $("aviso-sem-conta").classList.remove("escondido");
+    // Voltou à aba (F5): o que estava montado continua.
+    try {
+      const guardado = JSON.parse(sessionStorage.getItem(RASCUNHO_SEM_CONTA) ?? "null");
+      if (guardado) {
+        $("titulo").value = guardado.titulo ?? "";
+        $("descricao").value = guardado.descricao ?? "";
+        if (guardado.perguntas?.length) perguntas = guardado.perguntas;
+      }
+    } catch {}
+  }
 }
 
 desenhar();
+
+// Cada mudança vai para a aba: o texto digitado e as mudanças de
+// estrutura (que redesenham a lista).
+document.addEventListener("input", guardarRascunhoSemConta);
+document.addEventListener("change", guardarRascunhoSemConta);
+document.addEventListener("click", () => setTimeout(guardarRascunhoSemConta));
+
+$("botao-criar-conta").addEventListener("click", () => salvar());
+
+// ----- Jogar agora, sem salvar (sem conta) -----
+$("botao-jogar-agora").classList.toggle("escondido", !semConta || Boolean(quizId));
+
+$("botao-jogar-agora").addEventListener("click", () => {
+  $("erro-jogar-agora").classList.add("escondido");
+  try { $("jogar-apelido").value ||= localStorage.getItem("quiz-apelido") ?? ""; } catch {}
+  $("janela-jogar-agora").showModal();
+  ($("jogar-apelido").value ? $("jogar-senha") : $("jogar-apelido")).focus();
+});
+$("fechar-jogar-agora").addEventListener("click", () => $("janela-jogar-agora").close());
+
+$("formulario-jogar-agora").addEventListener("submit", async (evento) => {
+  evento.preventDefault();
+  const erro = $("erro-jogar-agora");
+  erro.classList.add("escondido");
+  $("botao-abrir-sala-agora").disabled = true;
+
+  try {
+    const apelido = $("jogar-apelido").value.trim();
+    // Quem confere tudo (o quiz inteiro, o nome, a senha) é o servidor,
+    // com as mesmas regras de salvar um quiz; a mensagem vem dele.
+    const { sala, chave } = await pedir("POST", "/api/salas", {
+      quiz: { titulo: $("titulo").value.trim(), perguntas: perguntasParaEnviar() },
+      apelido,
+      publica: false,
+      senha: $("jogar-senha").value.trim(),
+      apresentador_joga: !$("jogar-so-apresentar").checked
+    });
+
+    try {
+      localStorage.setItem("quiz-apelido", apelido);
+      // A chave da sala vai pela aba (não pelo endereço): é ela que
+      // reconhece o telão como o de quem apresenta.
+      sessionStorage.setItem("quiz-apresentando", JSON.stringify({ codigo: sala.codigo, chave }));
+    } catch {}
+
+    // O quiz continua na aba (voltar ao editor o traz de volta); só não
+    // pergunta "sair sem salvar?" para ir à sala.
+    guardarRascunhoSemConta();
+    saindo = true;
+    location.href = `index.html?sala=${encodeURIComponent(sala.codigo)}&aviso=temporario`;
+  } catch (falha) {
+    erro.textContent = falha.message;
+    erro.classList.remove("escondido");
+  } finally {
+    $("botao-abrir-sala-agora").disabled = false;
+  }
+});
+
+// Sair com o quiz montado e sem conta: primeiro, a janela que oferece
+// a conta (os links da página); fechar a aba ou recarregar ganha o
+// aviso do próprio navegador.
+addEventListener("beforeunload", (evento) => {
+  if (saindo || !semConta || quizId || !temConteudo()) return;
+  evento.preventDefault();
+  evento.returnValue = "";
+});
+
+document.addEventListener("click", async (evento) => {
+  const link = evento.target.closest("a[href]");
+  if (!link || !semConta || quizId || !temConteudo()) return;
+
+  evento.preventDefault();
+  const escolha = await pedirContaNaJanela(MOTIVOS_CONTA.sair);
+
+  if (escolha === "sair") {
+    esquecerRascunhoSemConta();
+    saindo = true;
+    location.href = link.href;
+    return;
+  }
+
+  if (escolha) {
+    // Criou a conta (ou entrou): salva, e então vai.
+    semConta = false;
+    $("aviso-sem-conta").classList.add("escondido");
+    if (await salvar()) location.href = link.href;
+  }
+});
 
 // ============================================================
 // Desenho
@@ -930,6 +1160,10 @@ function desenhar() {
     (desativadas > 0 ? ` · ${desativadas} desativada${desativadas === 1 ? "" : "s"}` : "");
   contagem.style.color = faltam > 0 ? "var(--alerta)" : "var(--texto-fraco)";
 
+  // A mesma conta, curta, na barra de baixo.
+  $("progresso-editor").textContent = faltam > 0 ? `${ativas}/${MINIMO_PERGUNTAS} perguntas` : `✓ ${ativas} perguntas`;
+  $("progresso-editor").classList.toggle("falta", faltam > 0);
+
   // MAXIMO_PERGUNTAS ATIVAS, a mesma regra do servidor: as desativadas se
   // acumulam com o tempo e não podem impedir de acrescentar.
   $("botao-adicionar").disabled = ativas >= MAXIMO_PERGUNTAS;
@@ -952,8 +1186,10 @@ function desenharPergunta(pergunta, indice) {
   const tempo = document.createElement("div");
   tempo.className = "campo-tempo";
 
+  // "⏱ 20 s": o relógio diz o que é o número.
   const rotuloTempo = document.createElement("label");
-  rotuloTempo.textContent = "segundos";
+  rotuloTempo.textContent = "⏱";
+  rotuloTempo.title = "Segundos para responder";
   rotuloTempo.htmlFor = `segundos-${indice}`;
 
   const inputTempo = document.createElement("input");
@@ -963,18 +1199,25 @@ function desenharPergunta(pergunta, indice) {
   inputTempo.min = 10;
   inputTempo.max = 300;
   inputTempo.value = pergunta.segundos;
+  inputTempo.setAttribute("aria-label", "Segundos para responder");
   inputTempo.addEventListener("input", () => {
     pergunta.segundos = Number(inputTempo.value);
   });
 
-  tempo.append(rotuloTempo, inputTempo);
+  const unidade = document.createElement("span");
+  unidade.className = "unidade-tempo";
+  unidade.textContent = "s";
+
+  tempo.append(rotuloTempo, inputTempo, unidade);
 
   // "Conferir": manda a pergunta de volta para a IA sem dizer
   // qual alternativa está marcada, e compara. Fica por pergunta,
   // não automático em todas: você gasta cota só onde desconfiou.
   const conferir = document.createElement("button");
   conferir.className = "discreto conferir";
-  conferir.textContent = "Conferir";
+  // No celular, só a lupa (o nome vai no title e para o leitor de tela).
+  conferir.innerHTML = '<span aria-hidden="true">🔍</span><span class="rotulo-conferir"> Conferir</span>';
+  conferir.setAttribute("aria-label", "Conferir com a IA");
   conferir.title = "Perguntar à IA qual é a correta, sem mostrar a sua marcação";
   conferir.addEventListener("click", () => conferirPergunta(pergunta, cartao, conferir));
 
@@ -1140,7 +1383,12 @@ function desenharPergunta(pergunta, indice) {
       desenhar();
     });
 
-    linha.append(marcador, letra, texto, tirar);
+    // A certa diz que é a certa, com palavras: a cor sozinha não basta.
+    const etiqueta = document.createElement("span");
+    etiqueta.className = "etiqueta-certa";
+    etiqueta.textContent = "certa";
+
+    linha.append(marcador, letra, texto, etiqueta, tirar);
     lista.append(linha);
   });
 
@@ -1169,11 +1417,12 @@ function desenharPergunta(pergunta, indice) {
  * Pede a conferência de uma pergunta e mostra o veredito.
  */
 async function conferirPergunta(pergunta, cartao, botao) {
+  if (!(await garantirConta("gerar"))) return;
   limparErro();
 
   const marcada = pergunta.alternativas.findIndex((a) => a.correta);
 
-  const textoOriginal = botao.textContent;
+  const textoOriginal = botao.innerHTML; // a lupa e o nome, em spans
   botao.disabled = true;
   botao.textContent = "…";
 
@@ -1191,7 +1440,7 @@ async function conferirPergunta(pergunta, cartao, botao) {
     mostrarErro(erro.message);
   } finally {
     botao.disabled = false;
-    botao.textContent = textoOriginal;
+    botao.innerHTML = textoOriginal;
   }
 }
 
@@ -1287,6 +1536,8 @@ $("botao-adicionar").addEventListener("click", () => {
 // pessoa a leria no inspetor e gastaria a cota de quem publicou.
 // ============================================================
 $("botao-gerar").addEventListener("click", async () => {
+  // A IA gasta a cota do site: é para quem tem conta.
+  if (!(await garantirConta("gerar"))) return;
   limparErro();
 
   const tema = $("tema").value.trim();
@@ -1392,6 +1643,27 @@ $("botao-gerar").addEventListener("click", async () => {
 });
 
 /**
+ * As perguntas como o servidor as recebe: limpas, só as ativas, sem o
+ * que é rascunho da tela.
+ *
+ * Limpa o rascunho antes de enviar: espaço sobrando em volta do texto
+ * é erro de digitação, não conteúdo. Sem o campo `conferencia`: ele é
+ * rascunho da tela, não parte do quiz (mandar junto só faria o
+ * servidor recusar). Só as ATIVAS: pergunta que fica de fora da lista
+ * o servidor desativa — e mandar as aposentadas a cada salvamento só
+ * faria a lista crescer para sempre, já que pergunta nunca se apaga.
+ */
+function perguntasParaEnviar() {
+  return perguntas.filter((p) => p.ativa !== false).map((p) => ({
+    id: p.id,
+    ativa: p.ativa !== false,
+    enunciado: p.enunciado.trim(),
+    segundos: p.segundos,
+    alternativas: p.alternativas.map((a) => ({ texto: a.texto.trim(), correta: a.correta }))
+  }));
+}
+
+/**
  * Grava o que está na tela. Devolve true se gravou.
  *
  * Separado do clique porque "Enviar para aprovação" salva antes de
@@ -1399,6 +1671,9 @@ $("botao-gerar").addEventListener("click", async () => {
  * versão que ela lembrou de salvar.
  */
 async function salvar({ avisar = true } = {}) {
+  // Sem conta, salvar é o momento de criar uma (o quiz continua na tela).
+  if (!(await garantirConta("salvar"))) return false;
+
   limparErro();
   $("aviso-salvo").classList.add("escondido");
   $("botao-salvar").disabled = true;
@@ -1407,21 +1682,7 @@ async function salvar({ avisar = true } = {}) {
     const titulo = $("titulo").value.trim();
     if (!titulo) throw new Error("Dê um título ao quiz");
 
-    // Limpa o rascunho antes de enviar: espaço sobrando em volta
-    // do texto é erro de digitação, não conteúdo.
-    // Sem o campo `conferencia`: ele é rascunho da tela, não
-    // parte do quiz. Mandar junto só faria o servidor recusar.
-    // Só as ATIVAS. Pergunta que fica de fora da lista o servidor
-    // desativa — e as desativadas já estão desativadas. Mandar as
-    // aposentadas a cada salvamento só faria a lista crescer para
-    // sempre, já que pergunta nunca se apaga.
-    const paraEnviar = perguntas.filter((p) => p.ativa !== false).map((p) => ({
-      id: p.id,
-      ativa: p.ativa !== false,
-      enunciado: p.enunciado.trim(),
-      segundos: p.segundos,
-      alternativas: p.alternativas.map((a) => ({ texto: a.texto.trim(), correta: a.correta }))
-    }));
+    const paraEnviar = perguntasParaEnviar();
 
     const dados = {
       titulo,
@@ -1442,6 +1703,7 @@ async function salvar({ avisar = true } = {}) {
       });
 
       quizId = quiz.id;
+      esquecerRascunhoSemConta();
       mostrarLinkDaPagina();
 
       // Troca a URL sem recarregar: a partir daqui a página edita

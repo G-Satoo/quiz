@@ -64,8 +64,11 @@ try {
   await telao.waitForTimeout(600);
   await foto(telao, "perfil.png");
 
+  // A página do quiz, com a janela de abrir a sala aberta: é nela
+  // que a partida se monta.
   await telao.goto(`${BASE}/quiz.html?id=${quiz.id}`);
-  await telao.locator("#botao-jogar").waitFor();
+  await telao.locator("#botao-jogar").click();
+  await telao.locator("#janela-abrir-sala").waitFor();
   await telao.waitForTimeout(600);
   await foto(telao, "preparar-partida.png");
 

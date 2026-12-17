@@ -42,8 +42,8 @@ export async function subirServidor() {
 export function criarCliente(base) {
   let cookie = null;
 
-  async function pedir(metodo, caminho, corpo) {
-    const cabecalhos = {};
+  async function pedir(metodo, caminho, corpo, extras = {}) {
+    const cabecalhos = { ...extras };
     if (corpo !== undefined) cabecalhos["Content-Type"] = "application/json";
     if (cookie) cabecalhos["Cookie"] = cookie;
 
@@ -74,7 +74,8 @@ export function criarCliente(base) {
     get: (caminho) => pedir("GET", caminho),
     post: (caminho, corpo) => pedir("POST", caminho, corpo),
     put: (caminho, corpo) => pedir("PUT", caminho, corpo),
-    patch: (caminho, corpo) => pedir("PATCH", caminho, corpo),
+    // `extras`: cabeçalhos a mais (a chave da sala, por exemplo).
+    patch: (caminho, corpo, extras) => pedir("PATCH", caminho, corpo, extras),
     delete: (caminho, corpo) => pedir("DELETE", caminho, corpo),
 
     // Para testar o que acontece sem login, com sessão inválida,

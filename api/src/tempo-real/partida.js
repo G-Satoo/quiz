@@ -362,11 +362,16 @@ export function agendarAvanco(codigo, indice, aoAvancar, esperaMs = ritmo.pausaR
   const cronometro = setTimeout(async () => {
     cronometros.delete(codigo);
 
-    const agora = await salas.lerPerguntaAberta(codigo);
-    if (agora.fase !== "resultado" || agora.indice !== indice) return;
-    if (!(await salas.reservarAvanco(codigo, indice))) return;
+    try {
+      const agora = await salas.lerPerguntaAberta(codigo);
+      if (agora.fase !== "resultado" || agora.indice !== indice) return;
+      if (!(await salas.reservarAvanco(codigo, indice))) return;
 
-    aoAvancar(indice + 1);
+      aoAvancar(indice + 1);
+    } catch (erro) {
+      // Um relógio não tem quem receba o erro: fica no log.
+      console.error("Não consegui avançar a partida", codigo, erro.message);
+    }
   }, Math.max(0, esperaMs));
 
   cronometro.unref(); // ver abrirPergunta

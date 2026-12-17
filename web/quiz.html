@@ -47,7 +47,7 @@
         <p class="credito-capa escondido" id="credito-capa"></p>
       </aside>
 
-      <!-- Coluna 2: o quiz e a partida -->
+      <!-- Ao lado da capa, em cima: o quiz (a partida se monta na janela do "Abrir sala") -->
       <h1 class="titulo-pagina" id="titulo"></h1>
 
       <main class="meio-quiz">
@@ -61,71 +61,9 @@
           </div>
         </section>
 
-        <!--
-          Montar a partida: quantas perguntas e quanto tempo. Aqui só
-          se ESCOLHE; quem abre a sala é o botão "Abrir sala", ao lado
-          da capa — um botão só para isso na página.
-        -->
-        <section class="cartao cartao-vidro cartao-partida" id="montar">
-          <h2 class="rotulo-secao" style="margin:0">Montar a partida</h2>
-
-          <div class="sugestoes-partida" id="sugestoes-partida">
-            <button type="button" class="discreto" data-minutos="0">Todas</button>
-            <button type="button" class="discreto" data-minutos="30">30 min</button>
-            <button type="button" class="discreto" data-minutos="60">1 hora</button>
-            <button type="button" class="discreto" data-minutos="120">2 horas</button>
-          </div>
-
-          <div class="campos-partida">
-            <div>
-              <label for="partida-quantidade">Perguntas</label>
-              <input id="partida-quantidade" type="number" inputmode="numeric" min="10" step="1">
-            </div>
-            <div>
-              <label for="partida-segundos">Segundos por pergunta</label>
-              <input id="partida-segundos" type="number" inputmode="numeric" min="10" max="300" step="1"
-                     placeholder="20">
-            </div>
-          </div>
-
-          <p class="estimativa-partida" id="partida-estimativa"></p>
-          <p class="aviso-partida" id="partida-aviso"></p>
-
-          <!-- Quem abre a sala também joga, respondendo no próprio telão.
-               Marcado, só conduz: o jeito de projetar para uma turma. -->
-          <label class="opcao-acesso opcao-jogar">
-            <input type="checkbox" id="so-apresentar">
-            <span><strong>Só apresentar</strong> — conduzo a partida sem jogar (para projetar numa turma, por exemplo)</span>
-          </label>
-
-          <!-- Quem pode entrar pelo lobby. O código do telão entra
-               sempre: é o atalho de quem está na sala. -->
-          <fieldset class="acesso-partida" id="acesso-partida">
-            <legend>Quem pode entrar</legend>
-            <label class="opcao-acesso" id="opcao-publica">
-              <input type="radio" name="acesso" value="publica" checked>
-              <span><strong>Pública</strong> — aparece no lobby, e qualquer pessoa entra</span>
-            </label>
-            <label class="opcao-acesso">
-              <input type="radio" name="acesso" value="privada">
-              <span><strong>Privada</strong> — aparece no lobby com cadeado; só entra quem tiver a senha (pelo lobby ou pelo código)</span>
-            </label>
-            <div class="campo-senha-sala escondido" id="campo-senha-sala">
-              <label for="senha-sala">Senha da sala</label>
-              <input id="senha-sala" type="text" maxlength="40" autocomplete="off"
-                     placeholder="Pelo menos 4 caracteres">
-            </div>
-            <div class="campo-limite-sala">
-              <label for="limite-sala">Máximo de jogadores (opcional)</label>
-              <input id="limite-sala" type="number" inputmode="numeric" min="2" max="200" step="1"
-                     placeholder="Até 200">
-            </div>
-            <p class="dica-acesso escondido" id="dica-acesso"></p>
-          </fieldset>
-        </section>
       </main>
 
-      <!-- Coluna 3: ficha, números e autor -->
+      <!-- Ao lado da capa, embaixo do "Sobre": ficha, números e autor -->
       <aside class="lado-ficha">
         <section class="cartao cartao-vidro">
           <h2 class="rotulo-secao">Ficha técnica</h2>
@@ -150,6 +88,118 @@
       <div class="grade-recomendados" id="grade-recomendados"></div>
     </section>
   </div>
+
+<!--
+  Abrir sala: a partida se monta aqui, na janela que o "▶ Abrir sala"
+  abre — quantas perguntas e quanto tempo, quem joga, quem pode entrar
+  e quantos cabem. Na página, ficava um cartão grande que só servia
+  na hora de abrir; aqui, aparece quando é a hora, e o erro aparece
+  junto do que precisa mudar.
+-->
+<dialog id="janela-abrir-sala" class="janela janela-abrir-sala">
+  <form id="formulario-abrir-sala" method="dialog" novalidate>
+    <div class="cabeca-janela">
+      <div>
+        <h2>Abrir sala</h2>
+        <p class="subtitulo" id="subtitulo-abrir-sala"></p>
+      </div>
+      <button type="button" class="discreto icone" id="fechar-abrir-sala" aria-label="Fechar">✕</button>
+    </div>
+
+    <div class="montar-partida" id="montar">
+      <!-- Sem conta: o nome com que a pessoa aparece na sala (com
+           conta, é o da conta). Primeiro, porque é o único obrigatório. -->
+      <div class="campo-apelido-sala escondido" id="campo-apelido-sala">
+        <label for="apelido-sala">Seu nome</label>
+        <input id="apelido-sala" maxlength="20" autocomplete="nickname" placeholder="Como os outros vão te ver">
+      </div>
+
+      <!-- Duração: um toque escolhe. Os números (quantas perguntas,
+           quantos segundos) ficam atrás do "Ajustar": o resumo já diz
+           o que vai acontecer. -->
+      <div class="grupo-escolha">
+        <span class="rotulo-escolha">Duração</span>
+        <div class="sugestoes-partida" id="sugestoes-partida">
+          <button type="button" class="discreto" data-minutos="0">Todas</button>
+          <button type="button" class="discreto" data-minutos="30">30 min</button>
+          <button type="button" class="discreto" data-minutos="60">1 h</button>
+          <button type="button" class="discreto" data-minutos="120">2 h</button>
+        </div>
+        <div class="resumo-partida">
+          <span class="estimativa-partida" id="partida-estimativa"></span>
+          <button type="button" class="link-ajustar" id="botao-ajustar-partida" aria-expanded="false"
+                  aria-controls="campos-partida">Ajustar</button>
+        </div>
+        <div class="campos-partida escondido" id="campos-partida">
+          <div>
+            <label for="partida-quantidade">Perguntas</label>
+            <input id="partida-quantidade" type="number" inputmode="numeric" min="10" step="1">
+          </div>
+          <div>
+            <label for="partida-segundos">Segundos cada</label>
+            <input id="partida-segundos" type="number" inputmode="numeric" min="10" max="300" step="1">
+          </div>
+        </div>
+        <p class="aviso-partida" id="partida-aviso"></p>
+      </div>
+
+      <!-- Quem abre a sala também joga (o padrão), ou só conduz. -->
+      <div class="grupo-escolha" role="radiogroup" aria-label="Você">
+        <span class="rotulo-escolha">Você</span>
+        <div class="opcoes-cartao">
+          <label class="opcao-cartao">
+            <input type="radio" name="papel" value="jogar" checked>
+            <span class="icone-opcao" aria-hidden="true">🎮</span>
+            <strong>Jogo também</strong>
+            <small>Respondo no telão</small>
+          </label>
+          <label class="opcao-cartao">
+            <input type="radio" name="papel" value="apresentar" id="so-apresentar">
+            <span class="icone-opcao" aria-hidden="true">📺</span>
+            <strong>Só apresento</strong>
+            <small>Para projetar</small>
+          </label>
+        </div>
+      </div>
+
+      <!-- Quem pode entrar. Privada pede a senha ali mesmo. -->
+      <fieldset class="grupo-escolha" id="acesso-partida">
+        <legend class="rotulo-escolha">Quem entra</legend>
+        <div class="opcoes-cartao">
+          <label class="opcao-cartao" id="opcao-publica">
+            <input type="radio" name="acesso" value="publica" checked>
+            <span class="icone-opcao" aria-hidden="true">🔓</span>
+            <strong>Pública</strong>
+            <small>Aparece no lobby</small>
+          </label>
+          <label class="opcao-cartao">
+            <input type="radio" name="acesso" value="privada">
+            <span class="icone-opcao" aria-hidden="true">🔒</span>
+            <strong>Privada</strong>
+            <small>Só com senha</small>
+          </label>
+        </div>
+        <div class="campo-senha-sala escondido" id="campo-senha-sala">
+          <input id="senha-sala" type="text" maxlength="40" autocomplete="off"
+                 placeholder="Senha da sala (4 ou mais letras)" aria-label="Senha da sala">
+        </div>
+        <p class="dica-acesso escondido" id="dica-acesso"></p>
+      </fieldset>
+
+      <details class="mais-opcoes" id="mais-opcoes">
+        <summary>Mais opções</summary>
+        <div class="campo-limite-sala">
+          <label for="limite-sala">Máximo de jogadores</label>
+          <input id="limite-sala" type="number" inputmode="numeric" min="2" max="200" step="1"
+                 placeholder="Sem limite (até 200)">
+        </div>
+      </details>
+    </div>
+
+    <div id="erro-abrir-sala" class="erro escondido" role="alert"></div>
+    <button type="submit" class="largo" id="confirmar-abrir-sala">Abrir sala</button>
+  </form>
+</dialog>
 
 <!-- Só para o dono, quando a moderação deixou um recado. Flutua no
      canto: não muda o layout da página, e some ao ser dispensado. -->
@@ -600,18 +650,36 @@ function atualizarEstimativa(aviso = "") {
   if (leitura.erro) {
     $("partida-estimativa").textContent = leitura.erro;
     $("partida-estimativa").classList.add("invalida");
+    // O que está errado está nos números: eles ficam à vista.
+    mostrarAjuste(true);
   } else {
     const { quantidade, segundos, disponiveis } = leitura;
     const media = quiz.perguntas.reduce((soma, p) => soma + p.segundos, 0) / disponiveis;
 
-    $("partida-estimativa").textContent =
-      `≈ ${formatarDuracao(quantidade * ((segundos ?? media) + RESULTADO_S))}` +
-      (segundos === null ? " (cada pergunta com o próprio tempo)" : "");
+    // Uma linha que diz o que vai acontecer: quantas, quanto tempo cada, quanto ao todo.
+    $("partida-estimativa").textContent = [
+      `${quantidade} perguntas`,
+      segundos === null ? "tempo de cada uma" : `${segundos} s cada`,
+      `≈ ${formatarDuracao(quantidade * ((segundos ?? media) + RESULTADO_S))}`
+    ].join(" · ");
     $("partida-estimativa").classList.remove("invalida");
   }
 
   $("partida-aviso").textContent = aviso;
 }
+
+/** Mostra (ou esconde) os números da partida, atrás do "Ajustar". */
+function mostrarAjuste(mostrar) {
+  $("campos-partida").classList.toggle("escondido", !mostrar);
+  $("botao-ajustar-partida").setAttribute("aria-expanded", String(mostrar));
+  $("botao-ajustar-partida").textContent = mostrar ? "Fechar" : "Ajustar";
+}
+
+$("botao-ajustar-partida").addEventListener("click", () => {
+  const abrir = $("campos-partida").classList.contains("escondido");
+  mostrarAjuste(abrir);
+  if (abrir) $("partida-quantidade").focus();
+});
 
 $("sugestoes-partida").addEventListener("click", (evento) => {
   const botao = evento.target.closest("button[data-minutos]");
@@ -626,33 +694,68 @@ for (const id of ["partida-quantidade", "partida-segundos"]) {
   });
 }
 
-// Abrir sala, com o que estiver montado (por padrão, todas as
-// perguntas). Quem abre de fato — e pede a conta, se faltar — é o
-// catálogo; aqui só se monta o pedido.
+// ----- A janela de abrir a sala -----
+// O "▶ Abrir sala" da página abre a janela; o "Abrir sala" dela monta
+// o pedido (por padrão, todas as perguntas). Quem abre de fato é o
+// catálogo (index.html); aqui só se monta o pedido.
+const janelaAbrir = $("janela-abrir-sala");
+
 $("botao-jogar").addEventListener("click", () => {
+  $("erro-abrir-sala").classList.add("escondido");
+  $("subtitulo-abrir-sala").textContent = quiz?.titulo ?? "";
+  janelaAbrir.showModal();
+  // Sem conta, o nome é o que falta; com conta, já dá para abrir.
+  (semConta && !$("apelido-sala").value.trim() ? $("apelido-sala") : $("confirmar-abrir-sala")).focus();
+});
+$("fechar-abrir-sala").addEventListener("click", () => janelaAbrir.close());
+janelaAbrir.addEventListener("click", (evento) => {
+  if (evento.target === janelaAbrir) janelaAbrir.close();
+});
+
+/** O que impede de abrir: a mensagem logo abaixo do campo, e o foco nele. */
+function erroAoAbrir(mensagem, campo) {
+  const caixa = $("erro-abrir-sala");
+  caixa.textContent = mensagem;
+  caixa.classList.remove("escondido");
+  campo.insertAdjacentElement("afterend", caixa);
+  campo.focus();
+  caixa.scrollIntoView({ block: "nearest" });
+}
+
+$("formulario-abrir-sala").addEventListener("submit", (evento) => {
+  evento.preventDefault();
+  $("erro-abrir-sala").classList.add("escondido");
+
+  // Sem conta: o nome na sala é obrigatório (é o que aparece na lista).
+  let apelido = null;
+  if (semConta) {
+    apelido = $("apelido-sala").value.trim();
+    if (apelido.length < 2) return erroAoAbrir("Escolha um nome de pelo menos 2 letras para aparecer na sala.", $("apelido-sala"));
+  }
+
+  // Perguntas fora da faixa: a estimativa, logo abaixo dos campos, já
+  // diz o que está errado (em vermelho).
   const leitura = lerPartida();
   if (leitura.erro) {
-    atualizarEstimativa();
-    $("montar").scrollIntoView({ behavior: "smooth", block: "center" });
+    atualizarEstimativa(); // abre os números, com o erro no resumo
+    $("partida-quantidade").focus();
     return;
   }
 
   const acesso = lerAcesso();
-  if (acesso.erro) {
-    $("dica-acesso").textContent = acesso.erro;
-    $("dica-acesso").classList.remove("escondido");
-    $("senha-sala").focus();
-    return;
+  if (acesso.erro) return erroAoAbrir(acesso.erro, $("senha-sala"));
+
+  if (apelido) {
+    acesso.apelido = apelido;
+    try { localStorage.setItem("quiz-apelido", apelido); } catch {}
   }
 
   // Quantas pessoas cabem na sala: em branco, o máximo do site.
   const limiteTexto = $("limite-sala").value.trim();
   const limite = limiteTexto === "" ? null : Number(limiteTexto);
   if (limite !== null && (!Number.isInteger(limite) || limite < 2 || limite > 200)) {
-    $("dica-acesso").textContent = "O máximo de jogadores vai de 2 a 200 — ou deixe em branco.";
-    $("dica-acesso").classList.remove("escondido");
-    $("limite-sala").focus();
-    return;
+    $("mais-opcoes").open = true;
+    return erroAoAbrir("De 2 a 200 jogadores — ou deixe em branco.", $("limite-sala"));
   }
 
   const parametros = new URLSearchParams({ apresentar: quiz.id });
@@ -672,6 +775,20 @@ $("botao-jogar").addEventListener("click", () => {
   location.href = `index.html?${parametros}`;
 });
 
+// ----- Sem conta -----
+// Abre sala do mesmo jeito; só pede o nome com que vai aparecer nela.
+let semConta = false;
+
+fetch("/api/usuarios/eu")
+  .then((resposta) => {
+    semConta = resposta.status === 401;
+    $("campo-apelido-sala").classList.toggle("escondido", !semConta);
+    if (semConta) {
+      try { $("apelido-sala").value = localStorage.getItem("quiz-apelido") ?? ""; } catch {}
+    }
+  })
+  .catch(() => {});
+
 // ----- Quem pode entrar -----
 
 const SENHA_MIN = 4;
@@ -680,7 +797,7 @@ function lerAcesso() {
   const publica = document.querySelector('input[name="acesso"]:checked')?.value === "publica";
   const senha = $("senha-sala").value.trim();
   if (!publica && senha.length < SENHA_MIN) {
-    return { erro: `Sala privada precisa de uma senha de pelo menos ${SENHA_MIN} caracteres: é ela que deixa entrar.` };
+    return { erro: `A senha precisa de ${SENHA_MIN} letras ou mais.` };
   }
   return { publica, senha: publica ? "" : senha };
 }
@@ -692,7 +809,11 @@ function atualizarAcesso() {
 }
 
 for (const opcao of document.querySelectorAll('input[name="acesso"]')) {
-  opcao.addEventListener("change", atualizarAcesso);
+  opcao.addEventListener("change", () => {
+    atualizarAcesso();
+    // Escolheu privada: a senha é o próximo passo.
+    if (opcao.value === "privada" && opcao.checked) $("senha-sala").focus();
+  });
 }
 $("limite-sala").addEventListener("input", () => {
   if (!$("dica-acesso").dataset.fixa) $("dica-acesso").classList.add("escondido");
@@ -708,7 +829,7 @@ if (quiz && quiz.situacao !== "publicado") {
   publica.disabled = true;
   $("opcao-publica").classList.add("desligada");
   document.querySelector('input[name="acesso"][value="privada"]').checked = true;
-  $("dica-acesso").textContent = "Este quiz não está no catálogo, então a sala é privada, com senha. No lobby ele aparece sem o título.";
+  $("dica-acesso").textContent = "Fora do catálogo: só sala privada.";
   $("dica-acesso").dataset.fixa = "1";
   $("dica-acesso").classList.remove("escondido");
 }

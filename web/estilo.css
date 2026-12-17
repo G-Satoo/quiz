@@ -319,7 +319,7 @@ input.codigo {
 
 .pergunta-editor { margin-bottom: 16px; }
 
-.cabecalho-pergunta { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
+.cabecalho-pergunta { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; flex-wrap: wrap; }
 
 .numero-pergunta {
   flex: none;
@@ -404,8 +404,11 @@ select {
 .nota-gerador { color: var(--texto-fraco); font-size: 13px; margin: 14px 0 0; }
 
 @media (max-width: 700px) {
-  .linha-gerador { flex-direction: column; align-items: stretch; }
-  .linha-gerador > div:nth-child(2) input { width: 100%; }
+  /* O tema numa linha; quantas, nível e o botão lado a lado embaixo. */
+  .linha-gerador { display: grid; grid-template-columns: 1fr 1fr auto; align-items: end; }
+  .linha-gerador > div:first-child { grid-column: 1 / -1; }
+  .linha-gerador > div:nth-child(2) input,
+  .linha-gerador select { width: 100%; }
 }
 
 /* ----- Veredito da conferência ----- */
@@ -1997,17 +2000,6 @@ button.perigo { background: var(--erro); color: #fff; }
 }
 
 
-/* ============================================================
-   Montar a partida (na página do quiz)
-   ============================================================ */
-
-.cartao-partida { margin-bottom: 20px; border-color: rgba(78, 163, 255, 0.35); }
-.cabeca-partida { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 14px; }
-#botao-apresentar { flex: none; white-space: nowrap; }
-
-@media (max-width: 520px) {
-  .cabeca-partida { flex-direction: column; align-items: stretch; }
-}
 
 button.botao-acao { border: none; cursor: pointer; font-family: inherit; }
 button.botao-acao.discreto { border: 1px solid var(--borda); }
@@ -2523,7 +2515,6 @@ button.botao-acao.discreto { border: 1px solid var(--borda); }
 
 .meio-quiz { display: flex; flex-direction: column; gap: 20px; min-width: 0; }
 .meio-quiz .titulo-pagina { margin-bottom: 0; }
-.meio-quiz .cartao-partida { margin-bottom: 0; }
 
 /* Vidro fosco: o fundo colorido aparece de leve por trás. */
 .cartao-vidro {
@@ -2678,14 +2669,6 @@ button.botao-acao.discreto { border: 1px solid var(--borda); }
 @media (max-width: 1080px) { .grade-recomendados { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 @media (max-width: 520px)  { .grade-recomendados { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 
-/* A coluna do meio estica até a altura da ficha ao lado, e quem
-   cresce é o cartão "Montar a partida": as duas colunas terminam
-   na mesma linha, sem um vão embaixo do meio. */
-@media (min-width: 1081px) {
-  .grade-quiz > .meio-quiz { align-self: stretch; }
-  .meio-quiz .cartao-partida { flex: 1; }
-}
-
 /* O título atravessa a página inteira, centralizado; a capa desce
    para a linha dos cartões e as três colunas começam juntas. */
 .grade-quiz {
@@ -2731,27 +2714,17 @@ button.botao-acao.discreto { border: 1px solid var(--borda); }
   line-height: 1;
 }
 
-/* ----- Montar a partida, na página do quiz -----
-   O cartão estica até a base da coluna ao lado. Em vez de sobrar um
-   vazio embaixo, os blocos se distribuem pela altura e o botão
-   Apresentar vira a base do cartão, de ponta a ponta. */
-.pagina-quiz .cartao-partida {
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  gap: 14px;
-}
-
-/* O cabeçalho deixa de ser uma caixa: título e botão passam a ser
-   itens do cartão, e o botão vai para o fim. */
-.pagina-quiz .cabeca-partida { display: contents; }
-
-.pagina-quiz #botao-apresentar {
-  order: 9;
-  width: 100%;
-  padding: 14px;
-  font-size: 16px;
-}
+/* ----- Montar a partida, na janela "Abrir sala" da página do quiz -----
+   Os blocos um embaixo do outro, com o mesmo respiro; o botão de
+   abrir é a base da janela, de ponta a ponta. */
+.janela-abrir-sala { width: min(540px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow-y: auto; }
+.janela-abrir-sala .subtitulo { margin-bottom: 14px; }
+.montar-partida { display: grid; gap: 14px; margin-bottom: 16px; }
+.montar-partida .rotulo-secao { margin: 0; }
+.montar-partida .campo-apelido-sala,
+.montar-partida .opcao-jogar,
+.montar-partida .acesso-partida { margin: 0; }
+.janela-abrir-sala #confirmar-abrir-sala { padding: 14px; font-size: 16px; margin-top: 0; }
 
 .pagina-quiz .sugestoes-partida,
 .pagina-quiz .campos-partida input,
@@ -4074,7 +4047,6 @@ a.card-jogador:hover .nome-jogador { text-decoration: underline; }
 
 /* Quem apresenta também joga: a escolha, na página do quiz e no painel. */
 .opcao-jogar { margin: 14px 0 12px; }
-.cartao-partida .opcao-jogar { margin-bottom: 0; }
 .opcao-jogar input[type="checkbox"] { width: auto; flex: none; margin: 3px 0 0; padding: 0; accent-color: var(--destaque); }
 
 /* No telão, quem apresenta e joga: a dica abaixo das alternativas e o
@@ -4092,3 +4064,291 @@ a.card-jogador:hover .nome-jogador { text-decoration: underline; }
 #tela-resultado .proxima-em:empty { display: none; }
 /* No celular, sozinha embaixo do veredito. */
 #tela-resultado > .proxima-em { text-align: center; margin-top: 18px; }
+
+/* Sair da sala, na espera: discreto, longe do "Começar partida". */
+.botao-sair-sala { margin-top: 28px; }
+
+/* Sem conta: o nome na sala, ao montar a partida. */
+.campo-apelido-sala { margin-top: 14px; }
+.campo-apelido-sala input { width: 100%; max-width: 360px; margin-bottom: 4px; }
+
+/* Editor sem conta: o aviso de que o quiz não fica salvo. */
+.aviso-sem-conta { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; line-height: 1.45; }
+.aviso-sem-conta > div { flex: 1; min-width: 220px; color: var(--texto); }
+.aviso-sem-conta button { flex: none; }
+
+/* Criar conta sem sair da página (conta-rapida.js). */
+.janela-conta { width: min(420px, calc(100vw - 32px)); }
+.janela-conta h2 { margin: 0; }
+.janela-conta form label { margin-top: 2px; }
+.janela-conta .trocar-modo-conta {
+  display: block;
+  width: 100%;
+  margin-top: 10px;
+  padding: 8px 0;
+  background: transparent;
+  color: var(--destaque);
+  font-weight: 500;
+}
+.janela-conta .trocar-modo-conta:hover { filter: none; text-decoration: underline; }
+.janela-conta .botoes-confirmar { margin-top: 14px; }
+
+/* Jogar agora, sem salvar (editor sem conta). */
+.janela-jogar-agora { width: min(440px, calc(100vw - 32px)); }
+.janela-jogar-agora .montar-partida { margin-bottom: 16px; }
+.janela-jogar-agora input:not([type="radio"]) { margin-bottom: 4px; }
+.janela-jogar-agora .dica-campo { margin: 0; }
+
+/* ============================================================
+   Escolhas em cartões (abrir sala, configurar sala, jogar agora)
+   Um toque escolhe; cada opção diz o que é em duas palavras e uma
+   linha curta, em vez de uma frase para ler.
+   ============================================================ */
+
+.grupo-escolha { border: 0; padding: 0; margin: 0; min-width: 0; display: grid; gap: 8px; }
+.rotulo-escolha {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--texto-fraco);
+  padding: 0;
+}
+
+.opcoes-cartao { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+
+.opcao-cartao {
+  position: relative;
+  display: grid;
+  grid-template-columns: auto 1fr;
+  grid-template-rows: auto auto;
+  column-gap: 10px;
+  align-items: center;
+  margin: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--borda);
+  border-radius: var(--raio);
+  background: var(--fundo);
+  color: var(--texto);
+  font-size: 15px;
+  cursor: pointer;
+  transition: border-color 0.12s, background 0.12s;
+}
+.opcao-cartao:hover { border-color: var(--texto-fraco); }
+.opcao-cartao:has(input:checked) { border-color: var(--destaque); background: rgba(78, 163, 255, 0.1); }
+.opcao-cartao:has(input:focus-visible) { outline: 2px solid var(--destaque); outline-offset: 2px; }
+.opcao-cartao:has(input:disabled) { opacity: 0.45; cursor: default; }
+.opcao-cartao:has(input:disabled):hover { border-color: var(--borda); }
+
+/* O círculo do rádio continua lá (é o que se clica e o que o leitor de
+   tela anuncia), discreto, no canto. */
+.opcao-cartao input {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--destaque);
+}
+.icone-opcao { grid-row: span 2; font-size: 24px; line-height: 1; }
+.opcao-cartao strong { font-size: 15px; padding-right: 18px; }
+.opcao-cartao small { font-size: 12.5px; color: var(--texto-fraco); }
+
+@media (max-width: 360px) {
+  .opcoes-cartao { grid-template-columns: 1fr; }
+}
+
+/* A duração: os atalhos, e embaixo o resumo do que vai acontecer. */
+.resumo-partida { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.janela-abrir-sala .estimativa-partida,
+.resumo-partida .estimativa-partida { margin: 0; font-size: 14px; font-weight: 600; color: var(--texto); text-align: left; }
+.resumo-partida .estimativa-partida.invalida { color: var(--erro); font-size: 14px; }
+.link-ajustar {
+  padding: 2px 0;
+  background: transparent;
+  color: var(--destaque);
+  font-size: 13px;
+  font-weight: 600;
+}
+.link-ajustar:hover { filter: none; text-decoration: underline; }
+.janela-abrir-sala .sugestoes-partida { margin: 0; grid-template-columns: repeat(4, 1fr); }
+.janela-abrir-sala .campos-partida { margin-top: 2px; }
+.janela-abrir-sala .campo-senha-sala { margin: 0; }
+.janela-abrir-sala .campo-senha-sala input { max-width: none; margin: 0; }
+
+/* O que quase nunca muda fica fechado. */
+.mais-opcoes { border-top: 1px solid var(--borda); padding-top: 10px; }
+.mais-opcoes summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--texto-fraco);
+  list-style: none;
+}
+.mais-opcoes summary::-webkit-details-marker { display: none; }
+.mais-opcoes summary::before { content: "▸ "; }
+.mais-opcoes[open] summary::before { content: "▾ "; }
+.mais-opcoes .campo-limite-sala { margin-top: 10px; }
+.mais-opcoes .campo-limite-sala input { max-width: 200px; margin: 0; }
+.janela-abrir-sala .campo-apelido-sala input { max-width: none; margin: 0; }
+
+/* Configurar sala, no telão: os mesmos cartões do "Abrir sala". */
+.janela-sala .montar-partida { margin-bottom: 14px; }
+.janela-sala .quiz-escolhido { margin-bottom: 0; }
+.janela-sala .campo-senha-sala { margin: 0; }
+.janela-sala .campo-senha-sala input { max-width: none; margin: 0; }
+.janela-sala .resumo-partida .estimativa-partida { font-weight: 500; color: var(--texto-fraco); }
+
+/* ============================================================
+   Editor, mais direto
+   ============================================================ */
+
+/* Salvar sempre à mão: a barra fica presa embaixo da tela. */
+.rodape-editor {
+  position: sticky;
+  bottom: 0;
+  z-index: 5;
+  align-items: center;
+  margin-top: 24px;
+  padding: 12px 0 14px;
+  background: var(--fundo);
+  border-top: 1px solid var(--borda);
+}
+.rodape-editor button:first-child { flex: initial; }
+.rodape-editor #botao-salvar { flex: 1; }
+.progresso-editor { font-size: 14px; font-weight: 600; color: var(--sucesso); white-space: nowrap; }
+.progresso-editor.falta { color: var(--alerta); }
+.progresso-editor:empty { display: none; }
+
+/* "⏱ 20 s" no lugar de "segundos [20]". */
+.campo-tempo label { font-size: 16px; cursor: default; }
+.campo-tempo input { width: 64px; }
+.unidade-tempo { font-size: 13px; color: var(--texto-fraco); }
+
+/* A alternativa certa diz que é a certa. */
+.etiqueta-certa {
+  display: none;
+  flex: none;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: rgba(72, 199, 142, 0.16);
+  color: var(--sucesso);
+  font-size: 12px;
+  font-weight: 700;
+}
+.linha-alternativa.certa .etiqueta-certa { display: inline-block; }
+
+/* Categoria: um selo para ler, não um campo. */
+.categoria-automatica { border-style: solid; background: var(--superficie); font-size: 14px; }
+
+/* O cabeçalho de cada pergunta numa linha só, também no celular: o
+   tempo encosta no número, e as ações vão para a direita. */
+.cabecalho-pergunta .campo-tempo { flex: none; gap: 6px; }
+.cabecalho-pergunta button.conferir { margin-left: auto; }
+@media (max-width: 480px) {
+  .cabecalho-pergunta { gap: 6px; }
+  .cabecalho-pergunta button.icone { padding: 6px 8px; }
+  .cabecalho-pergunta button.conferir { padding: 6px 9px; }
+  .linha-alternativa { gap: 7px; }
+  .etiqueta-certa { padding: 2px 6px; font-size: 11px; }
+}
+@media (max-width: 480px) {
+  .pergunta-editor { padding: 16px 14px; }
+  .rotulo-conferir { display: none; }
+  .cabecalho-pergunta .campo-tempo input { width: 54px; padding: 7px 6px; }
+}
+
+/* ============================================================
+   Celular de quem joga, mais direto
+   ============================================================ */
+
+/* A barra de tempo, embaixo do número: encolhe até zero. */
+.barra-tempo { height: 6px; margin: -8px 0 18px; border-radius: 999px; background: var(--superficie); overflow: hidden; }
+.barra-tempo > div { height: 100%; width: 100%; border-radius: 999px; background: var(--destaque); }
+
+/* Cada alternativa com a sua cor, a mesma no telão e no celular: dá
+   para achar "a azul" sem ler a letra. */
+.alternativas li:nth-child(1) .letra { background: #e5484d; color: #fff; }
+.alternativas li:nth-child(2) .letra { background: #3e8ef7; color: #fff; }
+.alternativas li:nth-child(3) .letra { background: #e0a312; color: #1a1300; }
+.alternativas li:nth-child(4) .letra { background: #30a46c; color: #fff; }
+.alternativas li:nth-child(5) .letra { background: #8e4ec6; color: #fff; }
+.alternativas li:nth-child(6) .letra { background: #12a594; color: #fff; }
+.escolhiveis li:nth-child(1) { border-left: 4px solid #e5484d; }
+.escolhiveis li:nth-child(2) { border-left: 4px solid #3e8ef7; }
+.escolhiveis li:nth-child(3) { border-left: 4px solid #e0a312; }
+.escolhiveis li:nth-child(4) { border-left: 4px solid #30a46c; }
+.escolhiveis li:nth-child(5) { border-left: 4px solid #8e4ec6; }
+.escolhiveis li:nth-child(6) { border-left: 4px solid #12a594; }
+/* A escolhida se destaca de vez (as outras apagam um pouco). */
+.escolhiveis:has(li.escolhida) li:not(.escolhida) { opacity: 0.6; }
+.escolhiveis li.escolhida { border-width: 2px 2px 2px 4px; }
+
+/* Esperando a partida começar: os pontinhos andam. */
+.esperando-comecar { display: flex; align-items: center; gap: 10px; margin: 22px 0 0; color: var(--texto-fraco); }
+.pontinhos { display: inline-flex; gap: 4px; }
+.pontinhos i { width: 7px; height: 7px; border-radius: 50%; background: var(--destaque); animation: pontinho 1.2s infinite ease-in-out; }
+.pontinhos i:nth-child(2) { animation-delay: 0.15s; }
+.pontinhos i:nth-child(3) { animation-delay: 0.3s; }
+@keyframes pontinho { 0%, 80%, 100% { opacity: 0.25; transform: translateY(0); } 40% { opacity: 1; transform: translateY(-4px); } }
+@media (prefers-reduced-motion: reduce) {
+  .pontinhos i { animation: none; opacity: 0.7; }
+  .barra-tempo > div { transition: none !important; }
+}
+
+/* O código do telão, como um PIN. */
+#tela-entrada input.codigo::placeholder { letter-spacing: 0.12em; opacity: 0.35; }
+.meus-pontos { margin-top: 4px; color: var(--texto-fraco); font-family: var(--mono); font-size: 15px; }
+.meus-pontos:empty { display: none; }
+
+/* ----- Página do quiz em duas colunas -----
+   A capa à esquerda; à direita, o "Sobre" em cima e a ficha, os
+   números e o autor embaixo. Com três colunas, a do meio só tinha o
+   "Sobre" desde que montar a partida virou a janela do "Abrir sala",
+   e sobrava um vão embaixo dele. A última linha (1fr) cresce até a
+   altura da capa, então a ficha encosta no "Sobre", sem vão entre os
+   dois. */
+@media (min-width: 681px) {
+  .grade-quiz {
+    grid-template-columns: 210px minmax(0, 1fr);
+    grid-template-rows: auto auto 1fr;
+    grid-template-areas:
+      ".    titulo"
+      "capa meio"
+      "capa ficha";
+  }
+  .grade-quiz > .lado-ficha { grid-column: auto; display: flex; flex-direction: column; }
+}
+
+/* Com espaço, a ficha técnica fica de um lado e os números e o autor
+   do outro. */
+@media (min-width: 900px) {
+  .grade-quiz > .lado-ficha {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    align-items: start;
+  }
+  .lado-ficha > :first-child { grid-row: span 2; }
+}
+
+@media (min-width: 1081px) {
+  .grade-quiz { grid-template-columns: 230px minmax(0, 1fr); }
+}
+
+/* Tudo termina na mesma linha: a ficha e os números descem até o pé
+   da coluna da capa. E o que sobra de altura não vira um vão no fim
+   do cartão: as linhas da ficha técnica se espaçam, e as caixas dos
+   números crescem, com o número no meio. O autor fica do tamanho dele. */
+@media (min-width: 681px) {
+  .grade-quiz > .lado-ficha { align-self: stretch; }
+  .lado-ficha > .cartao { display: flex; flex-direction: column; }
+  .lado-ficha > .cartao:has(.numeros-quiz) { flex: 1; }
+  .lado-ficha .ficha { flex: 1; align-content: space-between; }
+  .lado-ficha .numeros-quiz { flex: 1; }
+  .lado-ficha .numero-quiz { justify-content: center; }
+}
+@media (min-width: 900px) {
+  .grade-quiz > .lado-ficha { align-items: stretch; grid-template-rows: 1fr auto; }
+}

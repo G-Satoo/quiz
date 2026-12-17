@@ -102,8 +102,9 @@ describe("uma partida pelas telas", () => {
     assert.equal(await telao.locator("#titulo").textContent(), "Quiz de teste");
     // Só apresentar: quem abre a sala joga por padrão, e aqui o telão
     // só conduz (o teste de quem apresenta e joga é o último).
-    await telao.locator("#so-apresentar").check();
     await telao.locator("#botao-jogar").click();
+    await telao.locator("#so-apresentar").check();
+    await telao.locator("#confirmar-abrir-sala").click();
     await telao.locator("#tela-espera").waitFor();
     const codigo = (await telao.locator("#codigo").textContent()).trim();
     assert.match(codigo, /^[A-Z0-9]{6}$/);
@@ -178,8 +179,9 @@ describe("uma partida pelas telas", () => {
 
     await telao.goto(`${base}/quiz.html?id=${dados.quiz.id}`);
     await telao.locator("#titulo", { hasText: "Quiz curto" }).waitFor({ timeout: 5000 });
-    await telao.locator("#so-apresentar").check();
     await telao.locator("#botao-jogar").click();
+    await telao.locator("#so-apresentar").check();
+    await telao.locator("#confirmar-abrir-sala").click();
     await telao.locator("#tela-espera").waitFor();
     const codigo = (await telao.locator("#codigo").textContent()).trim();
 
@@ -289,11 +291,14 @@ describe("uma partida pelas telas", () => {
     // ----- Quem apresenta escolhe: privada, com senha -----
     await telao.goto(`${base}/quiz.html?id=${dados.quiz.id}`);
     await telao.locator("#titulo", { hasText: "Quiz da turma" }).waitFor({ timeout: 5000 });
+    // (A partida se monta na janela que o "Abrir sala" abre.)
+    await telao.locator("#botao-jogar").click();
     await telao.getByRole("radio", { name: /^Privada/ }).check();
     await telao.locator("#senha-sala").fill("turma3b");
+    await telao.getByText("Mais opções").click();
     await telao.locator("#limite-sala").fill("5");
     await telao.locator("#so-apresentar").check();
-    await telao.locator("#botao-jogar").click();
+    await telao.locator("#confirmar-abrir-sala").click();
     await telao.locator("#tela-espera").waitFor();
     await telao.locator("#acesso-sala", { hasText: "Privada" }).waitFor();
     // A senha não passou pelo endereço da página.
@@ -417,8 +422,9 @@ describe("uma partida pelas telas", () => {
 
     await telao.goto(`${base}/quiz.html?id=${dados.quiz.id}`);
     await telao.locator("#titulo", { hasText: "Quiz a dois" }).waitFor({ timeout: 5000 });
-    await telao.locator("#so-apresentar").check();
     await telao.locator("#botao-jogar").click();
+    await telao.locator("#so-apresentar").check();
+    await telao.locator("#confirmar-abrir-sala").click();
     await telao.locator("#tela-espera").waitFor();
     const codigo = (await telao.locator("#codigo").textContent()).trim();
 
@@ -527,6 +533,7 @@ describe("uma partida pelas telas", () => {
     await telao.goto(`${base}/quiz.html?id=${ids["Quiz de abertura"]}`);
     await telao.locator("#titulo", { hasText: "Quiz de abertura" }).waitFor({ timeout: 5000 });
     await telao.locator("#botao-jogar").click();
+    await telao.locator("#confirmar-abrir-sala").click();
     await telao.locator("#tela-espera").waitFor();
     const codigo = (await telao.locator("#codigo").textContent()).trim();
     assert.equal(await telao.locator("#titulo-quiz-sala").textContent(), "Quiz de abertura");
@@ -583,5 +590,212 @@ describe("uma partida pelas telas", () => {
     await contextoTelao.close();
     await contextoAna.close();
     await contextoTroll.close();
+  });
+
+  it("o telão recarregado volta para a sala; quem sai passa a sala, e quem recebe assume pelo celular", async () => {
+    const dono = criarCliente(base);
+    await dono.post("/api/usuarios", { nome: "Saulo", email: "saulo@exemplo.com", senha: "uma-senha-boa" });
+    const { dados } = await dono.post("/api/quizzes", { titulo: "Quiz passado adiante", perguntas: perguntas() });
+    await dono.post(`/api/quizzes/${dados.quiz.id}/publicar`);
+    const contaCarla = criarCliente(base);
+    await contaCarla.post("/api/usuarios", { nome: "Carla", email: "carla@exemplo.com", senha: "uma-senha-boa" });
+
+    async function contextoDe(conta, opcoes = {}) {
+      const contexto = await navegador.newContext(opcoes);
+      const corte = conta.cookieAtual.indexOf("=");
+      await contexto.addCookies([{ name: conta.cookieAtual.slice(0, corte), value: conta.cookieAtual.slice(corte + 1), url: base }]);
+      return contexto;
+    }
+    const contextoTelao = await contextoDe(dono);
+    const telao = await contextoTelao.newPage();
+    const contextoCarla = await contextoDe(contaCarla, { viewport: { width: 390, height: 800 } });
+    const carla = await contextoCarla.newPage();
+
+    const erros = [];
+    for (const [nome, pagina] of [["telão", telao], ["carla", carla]]) {
+      pagina.on("pageerror", (erro) => erros.push(`${nome}: ${erro.message}`));
+    }
+
+    await telao.goto(`${base}/quiz.html?id=${dados.quiz.id}`);
+    await telao.locator("#titulo", { hasText: "Quiz passado adiante" }).waitFor({ timeout: 5000 });
+    await telao.locator("#botao-jogar").click();
+    await telao.locator("#confirmar-abrir-sala").click();
+    await telao.locator("#tela-espera").waitFor();
+    const codigo = (await telao.locator("#codigo").textContent()).trim();
+
+    await carla.goto(`${base}/jogar.html?codigo=${codigo}`);
+    await carla.locator("#entrando-como", { hasText: "Carla" }).waitFor();
+    await carla.locator("#botao").click();
+    await carla.locator("#tela-espera").waitFor();
+    await telao.locator("#lista li", { hasText: "Carla" }).waitFor();
+
+    // ----- F5 no telão: volta para a mesma sala, em vez de largá-la -----
+    await telao.reload();
+    await telao.locator("#tela-espera").waitFor();
+    assert.equal((await telao.locator("#codigo").textContent()).trim(), codigo);
+    await telao.locator("#lista li.eu", { hasText: "Saulo (você)" }).waitFor();
+    await telao.locator("#lista li", { hasText: "Carla" }).waitFor();
+
+    // ----- Quem apresenta sai: a sala passa para a Carla, na hora -----
+    await telao.locator("#tela-espera").getByRole("button", { name: "Sair da sala" }).click();
+    await telao.locator(".janela-confirmar").getByRole("button", { name: "Sair da sala" }).click();
+    await telao.locator("#tela-quizzes").waitFor();
+
+    // O celular dela troca a tela de jogar pela de apresentar, com um aviso.
+    await carla.waitForURL(/index\.html/);
+    const aviso = carla.locator(".janela-confirmar", { hasText: "A sala agora é sua" });
+    await aviso.waitFor();
+    await aviso.getByRole("button", { name: "Entendi" }).click();
+    assert.equal((await carla.locator("#codigo").textContent()).trim(), codigo);
+    await carla.locator("#lista li.eu", { hasText: "Carla (você)" }).waitFor();
+    assert.ok(await carla.locator("#botao-comecar").isEnabled());
+
+    assert.deepEqual(erros, []);
+    await contextoTelao.close();
+    await contextoCarla.close();
+  });
+});
+
+describe("sem conta", () => {
+  it("abre sala pela página do quiz, joga pelo telão e volta à sala depois do F5", async () => {
+    const dono = criarCliente(base);
+    await dono.post("/api/usuarios", { nome: "Autora", email: "autora@exemplo.com", senha: "uma-senha-boa" });
+    const { dados } = await dono.post("/api/quizzes", { titulo: "Quiz do catálogo", perguntas: perguntas() });
+    await dono.post(`/api/quizzes/${dados.quiz.id}/publicar`);
+
+    // Um navegador sem conta nenhuma.
+    const contexto = await navegador.newContext();
+    const telao = await contexto.newPage();
+    const erros = [];
+    telao.on("pageerror", (erro) => erros.push(erro.message));
+
+    await telao.goto(`${base}/quiz.html?id=${dados.quiz.id}`);
+    // A janela de abrir a sala pede o nome (sem conta); sem ele, não abre.
+    await telao.locator("#botao-jogar").click();
+    await telao.locator("#campo-apelido-sala").waitFor();
+    await telao.locator("#confirmar-abrir-sala").click();
+    await telao.locator("#erro-abrir-sala", { hasText: "Escolha um nome" }).waitFor();
+    await telao.locator("#apelido-sala").fill("Visitante");
+    await telao.locator("#confirmar-abrir-sala").click();
+
+    await telao.locator("#tela-espera").waitFor();
+    const codigo = (await telao.locator("#codigo").textContent()).trim();
+    await telao.locator("#lista li.eu", { hasText: "Visitante (você)" }).waitFor();
+
+    // F5: a chave da sala ficou na aba, e o telão volta para ela.
+    await telao.reload();
+    await telao.locator("#tela-espera").waitFor();
+    assert.equal((await telao.locator("#codigo").textContent()).trim(), codigo);
+    await telao.locator("#lista li.eu", { hasText: "Visitante (você)" }).waitFor();
+
+    assert.deepEqual(erros, []);
+    await contexto.close();
+  });
+
+  it("monta um quiz, é avisado de que ele não fica salvo, e salva ao criar a conta", async () => {
+    const contexto = await navegador.newContext();
+    const editor = await contexto.newPage();
+    const erros = [];
+    editor.on("pageerror", (erro) => erros.push(erro.message));
+
+    // O quiz já montado nesta aba (como depois de um F5): 10 perguntas.
+    await editor.addInitScript((rascunho) => {
+      if (!sessionStorage.getItem("quiz-rascunho-sem-conta")) {
+        sessionStorage.setItem("quiz-rascunho-sem-conta", JSON.stringify(rascunho));
+      }
+    }, { titulo: "Quiz de quem não tem conta", descricao: "", perguntas: perguntas() });
+
+    await editor.goto(`${base}/editor.html`);
+    await editor.locator("#aviso-sem-conta", { hasText: "Você está sem conta" }).waitFor();
+    assert.equal(await editor.locator("#titulo").inputValue(), "Quiz de quem não tem conta");
+
+    // Tentar sair: a janela oferece a conta; "continuar editando" fica.
+    await editor.locator("a.botao-voltar").click();
+    const sair = editor.locator(".janela-conta", { hasText: "Seu quiz não está salvo" });
+    await sair.waitFor();
+    await sair.getByRole("button", { name: "Continuar editando" }).click();
+    await sair.waitFor({ state: "detached" });
+    assert.match(editor.url(), /editor\.html$/);
+
+    // Salvar pede a conta, ali mesmo; criada, o quiz vira rascunho dela.
+    await editor.locator("#botao-salvar").click();
+    const conta = editor.locator(".janela-conta", { hasText: "Crie uma conta para salvar" });
+    await conta.waitFor();
+    await conta.getByLabel("Nome").fill("Nova Pessoa");
+    await conta.getByLabel("E-mail").fill("nova@exemplo.com");
+    await conta.getByLabel("Senha").fill("uma-senha-boa");
+    await conta.getByRole("button", { name: "Criar conta" }).click();
+
+    await editor.locator("#aviso-salvo", { hasText: "Quiz criado." }).waitFor();
+    assert.match(editor.url(), /editor\.html\?id=\d+$/);
+    assert.equal(await editor.locator("#aviso-sem-conta").isVisible(), false);
+    const meus = await editor.evaluate(async () => (await (await fetch("/api/quizzes?meus=1")).json()).quizzes);
+    assert.deepEqual(meus.map((q) => q.titulo), ["Quiz de quem não tem conta"]);
+
+    assert.deepEqual(erros, []);
+    await contexto.close();
+  });
+
+  it("monta um quiz e joga na hora, sem salvar: a sala abre com ele", async () => {
+    const contexto = await navegador.newContext();
+    const editor = await contexto.newPage();
+    const erros = [];
+    editor.on("pageerror", (erro) => erros.push(erro.message));
+
+    await editor.addInitScript((rascunho) => {
+      if (!sessionStorage.getItem("quiz-rascunho-sem-conta")) {
+        sessionStorage.setItem("quiz-rascunho-sem-conta", JSON.stringify(rascunho));
+      }
+    }, { titulo: "Quiz da festa", descricao: "", perguntas: perguntas() });
+
+    await editor.goto(`${base}/editor.html`);
+    await editor.locator("#aviso-sem-conta").waitFor();
+    await editor.getByRole("button", { name: "Jogar agora" }).click();
+
+    const janela = editor.locator("#janela-jogar-agora");
+    await janela.getByLabel("Seu nome").fill("Visitante");
+    await janela.getByLabel("Senha da sala").fill("festa123");
+    await janela.getByRole("button", { name: "Abrir sala" }).click();
+
+    // O telão abre a sala com o quiz da tela, avisando que ele não fica salvo.
+    await editor.waitForURL(/index\.html/);
+    const aviso = editor.locator(".janela-confirmar", { hasText: "Sala aberta com o seu quiz" });
+    await aviso.waitFor();
+    await aviso.getByRole("button", { name: "Entendi" }).click();
+    await editor.locator("#titulo-quiz-sala", { hasText: "Quiz da festa" }).waitFor();
+    await editor.locator("#detalhe-quiz-sala", { hasText: "não fica salvo" }).waitFor();
+    await editor.locator("#lista li.eu", { hasText: "Visitante (você)" }).waitFor();
+    const codigo = (await editor.locator("#codigo").textContent()).trim();
+
+    // Um amigo entra com o código e a senha.
+    const amigo = await contexto.newPage();
+    await amigo.goto(`${base}/jogar.html?codigo=${codigo}`);
+    await amigo.locator("#apelido").fill("Amigo");
+    await amigo.locator("#senha").fill("festa123");
+    await amigo.locator("#botao").click();
+    await amigo.locator("#titulo-sala", { hasText: "Quiz da festa" }).waitFor();
+    await editor.locator("#lista li", { hasText: "Amigo" }).waitFor();
+
+    assert.deepEqual(erros, []);
+    await contexto.close();
+  });
+
+  it("sair sem salvar leva ao catálogo e o quiz montado some da aba", async () => {
+    const contexto = await navegador.newContext();
+    const editor = await contexto.newPage();
+
+    await editor.goto(`${base}/editor.html`);
+    await editor.locator("#aviso-sem-conta").waitFor();
+    await editor.locator("#titulo").fill("Quiz que vai embora");
+
+    await editor.locator("a.botao-voltar").click();
+    await editor.locator(".janela-conta").getByRole("button", { name: "Sair sem salvar" }).click();
+    await editor.waitForURL(/index\.html$/);
+
+    assert.equal(await editor.evaluate(() => sessionStorage.getItem("quiz-rascunho-sem-conta")), null);
+    await editor.goto(`${base}/editor.html`);
+    await editor.locator("#aviso-sem-conta").waitFor();
+    assert.equal(await editor.locator("#titulo").inputValue(), "");
+    await contexto.close();
   });
 });

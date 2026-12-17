@@ -5,7 +5,7 @@ entram pelo celular com um código, e as perguntas aparecem para
 todo mundo ao mesmo tempo — com cronômetro e placar atualizando em
 tempo real.
 
-`Node 22` · `PostgreSQL 16` · `Redis 7` · `WebSocket` · `Docker Compose` · `Playwright` · `324 testes`
+`Node 22` · `PostgreSQL 16` · `Redis 7` · `WebSocket` · `Docker Compose` · `Playwright` · `336 testes`
 
 ![testes](https://github.com/G-Satoo/quiz/actions/workflows/testes.yml/badge.svg)
 
@@ -52,6 +52,22 @@ tempo real.
   sai do placar e da pergunta no ar, e não entra de novo naquela sala
   (com conta, pela conta; sem conta, pela aba e pelo apelido). Dá
   para desfazer no mesmo painel.
+- **A sala não depende de quem a abriu.** Recarregar o telão volta
+  para a mesma sala. Quem apresenta e sai — pelo **Sair da sala**, ou
+  sumindo por mais de 30 segundos — passa a sala para quem chegou
+  primeiro, com conta ou sem: o celular dessa pessoa vira a tela de
+  apresentar, e ela continua jogando com os mesmos pontos. Sem
+  ninguém na sala, ela fecha.
+- **Sem conta também.** Jogar nunca pediu conta, e agora abrir sala
+  também não: na página do quiz, quem não tem conta diz o nome com
+  que aparece na sala e apresenta (e joga) normalmente — só quizzes
+  do catálogo, e os pontos não vão para o ranking. Dá até para montar
+  um quiz no editor e **jogar com ele na hora, sem salvar** ("Jogar
+  agora"): a sala abre privada, com senha, e o quiz some quando ela
+  fecha — nada dele vai para o banco, nem a partida. Salvar é só com
+  conta: o editor avisa que o quiz fica só naquela aba, e salvar (ou
+  sair com ele montado) abre a janela de criar a conta ali mesmo, sem
+  perder o que está na tela.
 - **Achar uma sala.** O botão **Salas abertas**, no topo do catálogo,
   abre a lista de todas as salas: quem apresenta, quantos entraram e
   quantos cabem ("3/10", ou "Cheia"), se está na espera ou jogando, e
@@ -374,11 +390,34 @@ telão mostra a pergunta como o celular, e a API só entrega o gabarito
 ao autor), a partida conta no ranking dele — a não ser que o quiz seja
 dele, como para qualquer autor.
 
-**O apresentador cair não derruba a sala.** Ele tem 90 segundos
-para voltar. Antes a sala era encerrada na hora, e isso tornava o
-sistema frágil de um jeito difícil de diagnosticar: um restart do
-servidor em desenvolvimento congelava a tela dele sem aviso
-enquanto a sala seguia viva.
+**O apresentador cair não derruba a sala.** Ele tem 30 segundos
+para voltar (o telão guarda a sala na aba, e recarregar volta para
+ela). Antes a sala era encerrada na hora, e isso tornava o sistema
+frágil de um jeito difícil de diagnosticar: um restart do servidor
+em desenvolvimento congelava a tela dele sem aviso enquanto a sala
+seguia viva. Quem não volta passa a sala adiante: para quem chegou
+primeiro entre os jogadores conectados. Se essa pessoa não abrir a
+tela de apresentar a tempo, a sala passa para a seguinte; sem
+ninguém, fecha.
+
+**O quiz montado na hora fica com a sala, e só com ela.** Quem não
+tem conta manda o quiz inteiro no pedido de abrir a sala; o servidor
+o confere com as mesmas regras de salvar um quiz e o guarda no Redis,
+junto da sala, com o mesmo prazo dela. A partida o lê de lá (e não do
+Postgres) e, no fim, não grava resultado — não há quiz no banco para
+apontar, e "nunca é salvo" vale também para as partidas. Como ninguém
+da moderação o viu, a sala é privada, com senha: a regra dos
+rascunhos.
+
+**Quem apresenta é reconhecido pela conta ou pela chave da sala.**
+Abrir uma sala devolve uma chave secreta (no Redis fica só o hash
+dela), que a tela de apresentar guarda na aba e mostra ao servidor —
+no WebSocket, e no cabeçalho `X-Chave-Sala` para configurar a sala.
+É o que deixa abrir sala sem conta, e o que se entrega a quem herda a
+sala: a chave de quem saiu deixa de valer, e a tela dele não a
+reassume. Com conta, a conta também serve. Sem conta, o limite de
+salas abertas é por endereço, e o lobby não mostra o nome de quem
+apresenta (o apelido de um visitante não passou por moderação).
 
 **A origem do WebSocket é conferida no handshake.** O navegador
 **não** aplica a política de mesma origem a WebSocket: qualquer
@@ -422,7 +461,13 @@ banir — e joga até o pódio. Um
 terceiro abre uma sala privada com senha e entra nela pelo lobby. E
 outro faz quem apresenta jogar pelo telão (responde e vê "Você
 acertou!"), bane um jogador pelo ✕ (o celular dele volta à entrada com
-o motivo) e troca o quiz pelo painel, com o mesmo código.
+o motivo) e troca o quiz pelo painel, com o mesmo código. Mais um
+recarrega o telão (volta para a sala), sai dela e vê o celular de
+quem chegou primeiro virar a tela de apresentar. E os de quem não tem
+conta: abrir sala pela página do quiz e voltar a ela depois do F5;
+montar um quiz no editor, tentar sair, salvar criando a conta na
+janela; montar um quiz e jogar na hora, sem salvar (um amigo entra
+com o código e a senha); e sair sem salvar.
 
 O mesmo vale para a moderação (`tests/e2e/moderacao.test.js`): o
 aviso do editor enquanto se digita “hoje”, a contestação enviada pela
@@ -473,8 +518,8 @@ apresentar e denunciar exigem o cookie de sessão.
 
 | Método | Rota | O que faz |
 |---|---|---|
-| `POST` | `/api/salas` | Abre uma sala ao vivo e devolve o código (`publica`, `limite` de jogadores, `apresentador_joga` — verdadeiro por padrão; sala privada exige `senha`) |
-| `PATCH` | `/api/salas/:codigo` | Quem apresenta muda a sala entre uma partida e outra: `quiz_id`, `quantidade`, `segundos`, `apresentador_joga`, `publica`/`senha` e `limite` |
+| `POST` | `/api/salas` | Abre uma sala ao vivo e devolve o código e a `chave` de quem apresenta (`publica`, `limite` de jogadores, `apresentador_joga` — verdadeiro por padrão; sala privada exige `senha`; sem conta, exige `apelido` e só abre quiz do catálogo). No lugar de `quiz_id`, aceita o quiz inteiro (`quiz: { titulo, perguntas }`): montado na hora, ele fica só com a sala, privada |
+| `PATCH` | `/api/salas/:codigo` | Quem apresenta (pela conta, ou pela chave no cabeçalho `X-Chave-Sala`) muda a sala entre uma partida e outra: `quiz_id`, `quantidade`, `segundos`, `apresentador_joga`, `publica`/`senha` e `limite` |
 | `POST` | `/api/salas/:codigo/senha` | Confere a senha de uma sala privada pelo código |
 | `GET` | `/api/salas` | Pública: o lobby, com as salas abertas e quem pode entrar em cada uma |
 | `POST` | `/api/salas/lobby/:id/entrar` | Troca uma sala do lobby pelo código (a privada, só com a senha certa) |
@@ -492,7 +537,7 @@ etapa de build:
 | página | para quem |
 |---|---|
 | `/` | o catálogo; e, para quem apresenta, o telão da partida |
-| `/quiz.html` | a página de um quiz: sobre, ficha, recomendações, montar a partida e abrir a sala |
+| `/quiz.html` | a página de um quiz: sobre, ficha e recomendações; o "Abrir sala" abre a janela onde se monta a partida |
 | `/editor.html` | criar e editar o quiz e gerar perguntas com IA |
 | `/jogar.html` | quem joga: código, apelido e as respostas |
 | `/perfil.html` | o seu perfil (ou o público, com `?id=`) |
@@ -513,13 +558,14 @@ Mensagens são JSON com um campo `tipo`.
 
 | mensagem | quem manda |
 |---|---|
-| `{ tipo: "apresentar", codigo }` | o dono do quiz, identificado pelo cookie de sessão |
+| `{ tipo: "apresentar", codigo, chave? }` | quem apresenta, identificado pelo cookie de sessão ou pela chave da sala |
 | `{ tipo: "entrar", codigo, apelido, jogadorId?, senha? }` | o jogador (o id retoma o lugar numa reconexão; sala privada pede a senha) |
 | `{ tipo: "comecar" }` | o dono inicia a partida |
 | `{ tipo: "responder", alternativaId }` | o jogador responde (e quem apresenta, se também joga, pela mesma conexão) |
 | `{ tipo: "nova-partida" }` | depois do pódio, o dono chama todos de volta à sala de espera |
 | `{ tipo: "banir", jogadorId }` | o dono tira alguém da sala, e de vez |
 | `{ tipo: "desbanir", jogadorId }` | o dono desfaz um banimento |
+| `{ tipo: "deixar-sala" }` | o dono sai: a sala passa para o próximo (ou fecha) |
 | `{ tipo: "avaliar", nota }` | o jogador dá nota ao quiz, depois do fim |
 
 **Do servidor:**
@@ -536,6 +582,8 @@ Mensagens são JSON com um campo `tipo`.
 | `{ tipo: "sala-de-espera" }` | o dono chamou todos para outra partida na mesma sala |
 | `{ tipo: "sala-atualizada", sala }` | o dono mudou a sala pelo painel (o quiz, o acesso, o limite) |
 | `{ tipo: "banidos", banidos: [...] }` | só para o dono: quem está banido (também vem no `bem-vindo` dele) |
+| `{ tipo: "voce-apresenta", codigo, chave }` | quem apresentava saiu, e a sala passou para este jogador (com a chave nova) |
+| `{ tipo: "saiu-da-sala" }` | o dono saiu (resposta ao `deixar-sala`) |
 | `{ tipo: "sala-encerrada" }` | o apresentador não voltou |
 | `{ tipo: "erro", codigo, mensagem }` | deu errado (e a conexão fecha com 1008 — inclusive `banido`, para quem foi tirado da sala) |
 
@@ -572,7 +620,7 @@ lá, nunca no repositório.
 | 1 | contas, quizzes, perguntas, testes, CI | **pronta** |
 | 2 | sala ao vivo, código de entrada, WebSocket, lista de quem entrou, lobby de salas públicas e privadas | **pronta** |
 | 3 | a partida: pergunta, cronômetro autoritativo, respostas, placar | **pronta** |
-| 4 | pub/sub entre instâncias, reconexão de quem cai | **pronta** · falta retomar partida após restart do servidor |
+| 4 | pub/sub entre instâncias, reconexão de quem cai, partida que segue depois de um restart do servidor, sala que passa adiante quando quem apresenta sai | **pronta** |
 | 5 | catálogo, geração e moderação por IA, capas, denúncias | **pronta** |
 | 6 | ranking, perfil, histórico, pódio, recuperação de senha, autor anônimo | **pronta** |
 | 7 | triagem das denúncias pela IA, fila de moderação com sugestão e recado, notificações, contestar uma recusa, modo correção | **pronta** |

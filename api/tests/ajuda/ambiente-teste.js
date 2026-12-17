@@ -32,6 +32,11 @@ process.env.FOLGA_TODOS_RESPONDERAM_MS = "300";
 // partida anda sozinha). Aqui, 300 ms. O teste que precisa olhar o
 // resultado com calma estica a pausa só para ele (partida.ritmo).
 process.env.PAUSA_RESULTADO_MS = "300";
+
+// Quem apresenta tem 30 segundos para voltar antes de a sala passar
+// para outra pessoa. Aqui, 1,5 s: os testes que reconectam fazem isso
+// na hora, e os que esperam a sala passar adiante não demoram.
+process.env.TOLERANCIA_APRESENTADOR_MS = "1500";
 process.env.COOKIE_SEGURO = "false";
 
 // Os testes NUNCA chamam a IA de verdade: sem chave, sem cota,
